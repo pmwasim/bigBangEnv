@@ -510,24 +510,55 @@ function syncVoiceUI() {
 // ---------------------------------------------------------------------------
 // Three.js WebGL Engine, Lighting, RoomEnvironment IBL & GLTF Loader
 // ---------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: true,
-  alpha: true,
-  powerPreference: "high-performance",
-});
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+let renderer = null;
+let webglContextLost = false;
+try {
+  renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: true,
+    powerPreference: "high-performance",
+  });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+} catch (err) {
+  console.error("WebGL initialization failed:", err);
+  if (worldBreathEl) {
+    worldBreathEl.textContent = "3D WebGL view unavailable in this browser context";
+  }
+}
 
 const scene = new THREE.Scene();
-const pmremGen = new THREE.PMREMGenerator(renderer);
-const envTex = pmremGen.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environment = envTex;
-scene.environmentIntensity = 0.55;
-pmremGen.dispose();
+if (renderer) {
+  const pmremGen = new THREE.PMREMGenerator(renderer);
+  const envTex = pmremGen.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.55;
+  pmremGen.dispose();
+}
+
+canvas.addEventListener("webglcontextlost", (ev) => {
+  ev.preventDefault();
+  webglContextLost = true;
+  if (worldBreathEl) {
+    worldBreathEl.textContent = "3D sanctuary paused — awaiting graphics context…";
+  }
+});
+
+canvas.addEventListener("webglcontextrestored", () => {
+  webglContextLost = false;
+  if (renderer && state.universe) {
+    applyDaylightSky(state.universe.world?.daylight);
+    const tick = state.universe.world?.tick ?? 0;
+    const beings = state.universe.beings || [];
+    if (worldBreathEl) {
+      worldBreathEl.textContent = `Breath ${tick} · ${beings.length} living ${beings.length === 1 ? "being" : "beings"}`;
+    }
+  }
+});
 
 const camera = new THREE.PerspectiveCamera(44, window.innerWidth / Math.max(1, window.innerHeight), 2, 4200);
 const isPhoneViewport = () => window.innerWidth <= 760;
@@ -584,6 +615,33 @@ const fxGroup = new THREE.Group();
 const pickableRoots = [];
 scene.add(worldGroup, pathsGroup, fxGroup);
 
+function disposeObject3D(root) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) {
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m?.dispose?.());
+      } else {
+        obj.material.dispose?.();
+      }
+    }
+  });
+}
+
+function removePickableRoot(root) {
+  if (!root) return;
+  const idx = pickableRoots.indexOf(root);
+  if (idx !== -1) pickableRoots.splice(idx, 1);
+}
+
+function retireWorldRoot(root) {
+  if (!root) return;
+  worldGroup.remove(root);
+  removePickableRoot(root);
+  disposeObject3D(root);
+}
+
 // Particle Starfield
 function buildStarfield() {
   const count = 900;
@@ -630,10 +688,14 @@ function currentZoomFactor() {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, BASE_ZOOM_DIST / Math.max(28, dist)));
 }
 
+let lastZoomPct = null;
+
 function updateZoomLabel() {
   if (!camZoomLevelBtn) return;
   const factor = state.camera.lerping ? state.camera.targetZoom : currentZoomFactor();
   const pct = Math.round(factor * 100);
+  if (pct === lastZoomPct) return;
+  lastZoomPct = pct;
   camZoomLevelBtn.textContent = `${pct}%`;
 }
 
@@ -737,7 +799,7 @@ function setCameraMode(mode) {
 function resizeRenderer() {
   const w = window.innerWidth;
   const h = Math.max(1, window.innerHeight);
-  renderer.setSize(w, h, false);
+  if (renderer) renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 
@@ -928,7 +990,7 @@ function syncLands(zones) {
 
   for (const [k, rec] of state.zoneObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.root);
+      retireWorldRoot(rec.root);
       state.zoneObjects.delete(k);
     }
   }
@@ -957,7 +1019,11 @@ function syncPaths(pathsList) {
   if (state.lastPathSig === keySig) return;
   state.lastPathSig = keySig;
 
-  while (pathsGroup.children.length) pathsGroup.remove(pathsGroup.children[0]);
+  while (pathsGroup.children.length) {
+    const child = pathsGroup.children[0];
+    pathsGroup.remove(child);
+    disposeObject3D(child);
+  }
   state.pathMotes = [];
 
   edges.forEach(([fromZ, toZ], idx) => {
@@ -1025,7 +1091,7 @@ function syncHomes(homes) {
 
   for (const [k, rec] of state.homeObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.root);
+      retireWorldRoot(rec.root);
       state.homeObjects.delete(k);
     }
   }
@@ -1091,7 +1157,7 @@ function syncDoors(doors) {
 
   for (const [k, rec] of state.doorObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.root);
+      retireWorldRoot(rec.root);
       state.doorObjects.delete(k);
     }
   }
@@ -1144,7 +1210,7 @@ function syncPlaygrounds(playgrounds, comp) {
 
   for (const [k, rec] of state.playgroundObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.root);
+      retireWorldRoot(rec.root);
       state.playgroundObjects.delete(k);
     }
   }
@@ -1203,7 +1269,7 @@ function syncEntities(entities) {
 
   for (const [k, rec] of state.entityObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.root);
+      retireWorldRoot(rec.root);
       state.entityObjects.delete(k);
     }
   }
@@ -1361,7 +1427,7 @@ function syncBeings(beings) {
 
   for (const [k, rec] of state.beingObjects.entries()) {
     if (!seen.has(k)) {
-      worldGroup.remove(rec.group);
+      retireWorldRoot(rec.group);
       state.beingObjects.delete(k);
     }
   }
@@ -1439,6 +1505,11 @@ function spawnFxBurst(wx, wy, wz, kind = "reward") {
 // Projected HTML Label Overlay (Razor-Sharp at 35%-600% Zoom)
 // ---------------------------------------------------------------------------
 const _projVec = new THREE.Vector3();
+const _animFollowTarget = new THREE.Vector3();
+const _animDelta = new THREE.Vector3();
+const _animCamOffset = new THREE.Vector3();
+const _animPrevPos = new THREE.Vector3();
+const _animMoveVec = new THREE.Vector3();
 
 function updateFloatingLabels(distToTarget) {
   if (!labelsLayerEl) return;
@@ -1452,7 +1523,9 @@ function updateFloatingLabels(distToTarget) {
     items.push({
       key: `zone:${key}`,
       text: rec.node.label,
-      pos: new THREE.Vector3(rec.node.x, rec.node.y + 20, rec.node.z - rec.node.radius * 0.72),
+      x: rec.node.x,
+      y: rec.node.y + 20,
+      z: rec.node.z - rec.node.radius * 0.72,
       cls: "is-land",
     });
   });
@@ -1461,7 +1534,9 @@ function updateFloatingLabels(distToTarget) {
     items.push({
       key: `pg:${key}`,
       text: rec.pg.name || "Starlight Arena",
-      pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z + 24),
+      x: rec.root.position.x,
+      y: rec.root.position.y + 34,
+      z: rec.root.position.z + 24,
       cls: "is-sub",
     });
   });
@@ -1471,7 +1546,9 @@ function updateFloatingLabels(distToTarget) {
       items.push({
         key: `home:${key}`,
         text: rec.home.name || "Home",
-        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z),
+        x: rec.root.position.x,
+        y: rec.root.position.y + 34,
+        z: rec.root.position.z,
         cls: "is-sub",
       });
     });
@@ -1482,7 +1559,9 @@ function updateFloatingLabels(distToTarget) {
       items.push({
         key: `door:${key}`,
         text: rec.door.name || "Door",
-        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z),
+        x: rec.root.position.x,
+        y: rec.root.position.y + 34,
+        z: rec.root.position.z,
         cls: "is-sub",
       });
     });
@@ -1494,7 +1573,9 @@ function updateFloatingLabels(distToTarget) {
       items.push({
         key: `ent:${key}`,
         text: rec.ent.title || "Wonder",
-        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 12, rec.root.position.z),
+        x: rec.root.position.x,
+        y: rec.root.position.y + 12,
+        z: rec.root.position.z,
         cls: "is-sub",
       });
     }
@@ -1506,13 +1587,15 @@ function updateFloatingLabels(distToTarget) {
     items.push({
       key: `being:${key}`,
       text: label,
-      pos: new THREE.Vector3(rec.group.position.x, rec.group.position.y + 28, rec.group.position.z),
+      x: rec.group.position.x,
+      y: rec.group.position.y + 28,
+      z: rec.group.position.z,
       cls: state.selectedBeingId === key ? "is-selected" : "",
     });
   });
 
   items.forEach((item) => {
-    _projVec.copy(item.pos).project(camera);
+    _projVec.set(item.x, item.y, item.z).project(camera);
     if (_projVec.z < -1 || _projVec.z > 1) return;
     const sx = (_projVec.x * 0.5 + 0.5) * w;
     const sy = (-_projVec.y * 0.5 + 0.5) * h;
@@ -1546,6 +1629,7 @@ let lastFrameTime = performance.now();
 
 function animate(nowMs) {
   requestAnimationFrame(animate);
+  if (!renderer || webglContextLost) return;
   const dt = Math.min(0.05, (nowMs - lastFrameTime) * 0.001);
   lastFrameTime = nowMs;
   const t = nowMs * 0.001;
@@ -1554,19 +1638,19 @@ function animate(nowMs) {
   if (state.camera.mode === "follow" && state.selectedBeingId) {
     const bRec = state.beingObjects.get(state.selectedBeingId);
     if (bRec) {
-      const followTarget = new THREE.Vector3(
+      _animFollowTarget.set(
         bRec.group.position.x,
         bRec.group.position.y + 12,
         bRec.group.position.z
       );
       if (state.camera.lerping) {
-        const delta = followTarget.clone().sub(state.camera.targetLook);
-        state.camera.targetLook.copy(followTarget);
-        state.camera.targetPos.add(delta);
+        _animDelta.copy(_animFollowTarget).sub(state.camera.targetLook);
+        state.camera.targetLook.copy(_animFollowTarget);
+        state.camera.targetPos.add(_animDelta);
       } else {
-        const offset = camera.position.clone().sub(controls.target);
-        controls.target.lerp(followTarget, 0.08);
-        camera.position.copy(controls.target).add(offset);
+        _animCamOffset.copy(camera.position).sub(controls.target);
+        controls.target.lerp(_animFollowTarget, 0.08);
+        camera.position.copy(controls.target).add(_animCamOffset);
       }
     }
   }
@@ -1612,7 +1696,7 @@ function animate(nowMs) {
 
   // Articulated 3D Beings locomotion & anatomy animations
   state.beingObjects.forEach((rec, id) => {
-    const prev = rec.group.position.clone();
+    _animPrevPos.copy(rec.group.position);
     rec.group.position.lerp(rec.targetPos, 0.042);
 
     const being = rec.being;
@@ -1623,8 +1707,8 @@ function animate(nowMs) {
     const isCompeting = walkState === "competing_playground";
     const isWorking = walkState === "crossing_door" || String(being.mode || "") === "DEEP_FOCUS";
 
-    const moveVec = rec.group.position.clone().sub(prev);
-    rec.speed = moveVec.length() / Math.max(0.001, dt);
+    _animMoveVec.copy(rec.group.position).sub(_animPrevPos);
+    rec.speed = _animMoveVec.length() / Math.max(0.001, dt);
     const isMoving = rec.speed > 2.0 || walkState === "walking_path" || walkState === "crossing_door";
 
     // Gentle local stroll when walking_path between polls
@@ -1635,8 +1719,8 @@ function animate(nowMs) {
     }
 
     // Face movement direction cleanly
-    if (moveVec.lengthSq() > 0.01) {
-      const targetYaw = Math.atan2(moveVec.x, moveVec.z);
+    if (_animMoveVec.lengthSq() > 0.01) {
+      const targetYaw = Math.atan2(_animMoveVec.x, _animMoveVec.z);
       rec.group.rotation.y += (targetYaw - rec.group.rotation.y) * 0.12;
     } else if (isCompeting) {
       rec.group.rotation.y = Math.sin(t * 1.1 + rec.phase) * 0.4;
@@ -1783,6 +1867,15 @@ function animate(nowMs) {
 // ---------------------------------------------------------------------------
 // Raycaster Picking, Click, Double-Click & Keyboard Controls
 // ---------------------------------------------------------------------------
+function isObjectChainVisible(obj) {
+  let cur = obj;
+  while (cur) {
+    if (cur.visible === false) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
 function raycastHit(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
   pointerNdc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
@@ -1795,6 +1888,7 @@ function raycastHit(clientX, clientY) {
   let bestDist = Infinity;
 
   for (const h of hits) {
+    if (!isObjectChainVisible(h.object)) continue;
     const meta = h.object?.userData?.hitMeta;
     if (!meta) continue;
     const rank = HIT_PRIORITY[meta.type] ?? 9;
@@ -2316,7 +2410,7 @@ function applyDaylightSky(daylight) {
   hemiLight.intensity = 0.78 + d * 0.45;
   sunLight.intensity = 1.45 + d * 0.75;
   sunLight.color.setRGB(1.0, 0.88 + d * 0.08, 0.72 + d * 0.22);
-  renderer.toneMappingExposure = 1.05 + d * 0.18;
+  if (renderer) renderer.toneMappingExposure = 1.05 + d * 0.18;
 
   if (nebulaEl) {
     const topR = Math.round(5 + dawnMix * 16);
@@ -2680,7 +2774,11 @@ async function selectBeing(beingId, { speak = false, minZoom = 2.4 } = {}) {
   }
 }
 
+let isRefreshing = false;
+
 async function refreshUniverse() {
+  if (isRefreshing) return;
+  isRefreshing = true;
   try {
     const res = await fetch("/api/universe", { cache: "no-store" });
     if (!res.ok) return;
@@ -2744,6 +2842,8 @@ async function refreshUniverse() {
     }
   } catch (err) {
     console.error("Observatory sync:", err);
+  } finally {
+    isRefreshing = false;
   }
 }
 

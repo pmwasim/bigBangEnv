@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -358,9 +360,24 @@ class SharedWorld:
             if not self.state_path:
                 return
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
-            tmp.replace(self.state_path)
+            payload = json.dumps(self.to_dict(), indent=2, sort_keys=True)
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    "w",
+                    dir=self.state_path.parent,
+                    prefix=f".{self.state_path.stem}.",
+                    suffix=".tmp",
+                    delete=False,
+                    encoding="utf-8",
+                ) as fh:
+                    tmp_path = Path(fh.name)
+                    fh.write(payload)
+                os.replace(tmp_path, self.state_path)
+            except Exception:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
 
     def _load_unlocked(self, data: dict[str, Any]) -> None:
         self.tick = int(data.get("tick", 0))
@@ -553,6 +570,8 @@ class SharedWorld:
             if eid is None or eid not in self.entities:
                 return {"ok": False, "reason": "unknown_entity"}
             ent = self.entities[eid]
+            if ent.state in ("decayed", "resolved"):
+                return {"ok": False, "reason": f"entity_{ent.state}", "state": ent.state}
             body_zone = self.bodies[body_id]["zone"]
             if ent.zone != body_zone:
                 return {"ok": False, "reason": "locality_violation", "body_zone": body_zone, "entity_zone": ent.zone}
@@ -737,7 +756,7 @@ class SharedWorld:
                     if self.tick >= int(comp.get("ends_tick", self.tick)):
                         comp["status"] = "completed"
                         if scores:
-                            winner = max(scores.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                            winner = min(scores.items(), key=lambda kv: (-float(kv[1]), kv[0]))[0]
                             comp["winner"] = winner
                             self._log("competition_end", title=comp["title"], winner=winner, zone=comp["zone"])
                             if winner in self.bodies:
@@ -846,7 +865,7 @@ class SharedWorld:
                         self.apply_punishment(candidate, penalty=1, reason="high zone turbulence requiring calm reflection", guard_door=False)
                         zone.ambient_entropy = round(zone.ambient_entropy * 0.7, 4)
                         actions.append(f"punishment:{candidate}")
-                    break
+                        break
 
             self.save()
             return {"tick": self.tick, "actions": actions}

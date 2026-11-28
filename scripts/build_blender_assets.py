@@ -160,6 +160,8 @@ def export_glb(filename: str) -> Path:
         export_yup=True,
         export_materials="EXPORT",
         export_apply=True,
+        export_draco_mesh_compression_enable=False,
+        export_animations=False,
     )
     return out_path
 
@@ -310,20 +312,6 @@ def build_rune_door() -> Path:
     add_mesh_obj("PillarR", bm_box(0.14, 0.18, 0.72, offset=(0.33, 0, 0.40), bevel_width=0.025), m_stone, smooth=True)
 
     # Curved upper arch
-    bm_arch = bmesh.new()
-    segs = 14
-    for i in range(segs):
-        a0 = (i / segs) * math.pi
-        a1 = ((i + 1) / segs) * math.pi
-        am = 0.5 * (a0 + a1)
-        bm_seg = bm_box(0.12, 0.16, 0.12, bevel_width=0.015)
-        bmesh.ops.rotate(bm_seg, matrix=Matrix.Rotation(-am + math.pi * 0.5, 3, "Y"), verts=bm_seg.verts)
-        bmesh.ops.translate(bm_seg, vec=(math.cos(am) * 0.33, 0, 0.74 + math.sin(am) * 0.30), verts=bm_seg.verts)
-        for v in bm_seg.verts:
-            bm_arch.verts.new(v.co)
-        bm_seg.free()
-    # Cleaner torus-arc arch mesh
-    bm_arch.free()
     bm_arch2 = bmesh.new()
     for i in range(15):
         ang = (i / 14.0) * math.pi
