@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
+import re
 import shlex
 import subprocess
 import sys
@@ -13,6 +15,31 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+
+
+def _validate_token(value: str, label: str) -> str:
+    if not isinstance(value, str) or ".." in value or not _SAFE_TOKEN_RE.fullmatch(value):
+        raise ValueError(f"Unsafe {label}: {value!r}")
+    return value
+
+
+def _validate_branch(value: str) -> str:
+    if not isinstance(value, str) or ".." in value or not _SAFE_BRANCH_RE.fullmatch(value):
+        raise ValueError(f"Unsafe git branch name: {value!r}")
+    return value
+
+
+def _validate_description(value: str) -> str:
+    if not isinstance(value, str) or any(ch in value for ch in ("\n", "\r", "\x00")):
+        raise ValueError(f"Unsafe systemd unit description: {value!r}")
+    return value.strip()
+
+
+def _escape_systemd_value(value: str) -> str:
+    return value.replace("%", "%%")
 
 
 def run_cmd(cmd: list[str], check: bool = True, capture: bool = True) -> str:
@@ -82,7 +109,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_spawn_tier(args: argparse.Namespace) -> int:
-    tier = args.tier_name
+    tier = _validate_token(args.tier_name, "tier_name")
     net_name = f"bb-net-{tier}"
     subnet = args.subnet
 
@@ -97,9 +124,12 @@ def cmd_spawn_tier(args: argparse.Namespace) -> int:
             f"ipv4.address={subnet}", "ipv4.nat=true", "ipv6.address=none"
         ])
 
-    members = [m.strip() for m in args.members.split(",") if m.strip()]
+    members = [_validate_token(m.strip(), "role") for m in args.members.split(",") if m.strip()]
+    branch = _validate_branch(getattr(args, "branch", "main"))
+    q_branch = shlex.quote(branch)
     for role in members:
         c_name = f"bb-{tier}-{role}"
+        q_role = shlex.quote(role)
         print(f"[+] Provisioning 5-organ Body environment: {c_name} (Role: {role})...")
 
         exists = any(c["name"] == c_name for c in get_incus_containers())
@@ -113,7 +143,6 @@ def cmd_spawn_tier(args: argparse.Namespace) -> int:
             run_cmd(["sleep", "3"])
 
             print(f"[+] Bootstrapping 5-organ Body kernel inside {c_name}...")
-            branch = getattr(args, "branch", "main")
             setup_script = f"""
 set -euo pipefail
 apt-get update -y >/dev/null 2>&1
@@ -124,13 +153,14 @@ mkdir -p /opt/bigbang /var/lib/bigbang/state /var/lib/bigbang/issues /var/log/bi
 touch /var/lib/bigbang/commands.txt
 chown -R bigbang:bigbang /var/lib/bigbang /var/log/bigbang
 
-git clone --branch {branch} https://github.com/pmwasim/bigBangEnv.git /opt/bigbang/repo >/dev/null 2>&1
+git clone --branch {q_branch} https://github.com/pmwasim/bigBangEnv.git /opt/bigbang/repo >/dev/null 2>&1
 python3 -m venv /opt/bigbang/venv
 /opt/bigbang/venv/bin/pip install -q --upgrade pip
 /opt/bigbang/venv/bin/pip install -q -e "/opt/bigbang/repo[dev]"
 
 cp /opt/bigbang/repo/deploy/bigbang.conf /etc/bigbang/bigbang.conf
-sed -i 's/^BIGBANG_ROLE=.*/BIGBANG_ROLE={role}/' /etc/bigbang/bigbang.conf
+ROLE_VALUE={q_role}
+sed -i "s/^BIGBANG_ROLE=.*/BIGBANG_ROLE=$ROLE_VALUE/" /etc/bigbang/bigbang.conf
 cp /opt/bigbang/repo/deploy/bigbang-prestart.sh /usr/local/bin/bigbang-prestart.sh
 chmod +x /usr/local/bin/bigbang-prestart.sh
 cp /opt/bigbang/repo/deploy/bigbang-logrotate.conf /etc/logrotate.d/bigbang
@@ -183,7 +213,8 @@ def _load_peer_secrets(path: Path = Path("/etc/bigbang/peer_secrets.json")) -> d
 
 def cmd_relay_loop(args: argparse.Namespace) -> int:
     """Continuous synaptic relay forwarding verified Motor outcomes from source -> target."""
-    source_c, target_c = args.source, args.target
+    source_c = _validate_token(args.source, "source")
+    target_c = _validate_token(args.target, "target")
     cursor_file = Path(f"/tmp/bigbang_relay_{source_c}_to_{target_c}.cursor")
     cursor = int(cursor_file.read_text()) if cursor_file.exists() else 0
     paused = False
@@ -233,11 +264,12 @@ def cmd_relay_loop(args: argparse.Namespace) -> int:
                         }
                     else:
                         payload = inner
-                    fname = f"synapse_{source_c}_{relay_id:06d}.json"
-                    encoded = json.dumps(payload).replace("'", "'\\''")
+                    fname = _validate_token(f"synapse_{source_c}_{relay_id:06d}.json", "filename")
+                    q_payload = shlex.quote(json.dumps(payload))
+                    q_dest = shlex.quote(f"/var/lib/bigbang/issues/{fname}")
                     run_cmd([
                         "incus", "exec", target_c, "--", "bash", "-c",
-                        f"echo '{encoded}' > /var/lib/bigbang/issues/{fname} && chown bigbang:bigbang /var/lib/bigbang/issues/{fname}"
+                        f"printf '%s\\n' {q_payload} > {q_dest} && chown bigbang:bigbang {q_dest}"
                     ])
                     print(f"[→] Relayed event #{cursor} ({label}) from {source_c} -> {target_c}")
         except Exception as exc:
@@ -247,6 +279,9 @@ def cmd_relay_loop(args: argparse.Namespace) -> int:
 
 def _install_persistent_service(unit_name: str, description: str, exec_args: list[str]) -> None:
     """Install and enable a persistent systemd unit, replacing any transient runtime unit."""
+    unit_name = _validate_token(unit_name, "unit_name")
+    desc_safe = _escape_systemd_value(_validate_description(description))
+    unit_safe = _escape_systemd_value(unit_name)
     service_file = f"{unit_name}.service"
     unit_path = f"/etc/systemd/system/{service_file}"
     transient_path = f"/run/systemd/transient/{service_file}"
@@ -255,10 +290,10 @@ def _install_persistent_service(unit_name: str, description: str, exec_args: lis
     run_cmd(["sudo", "systemctl", "reset-failed", service_file], check=False)
     run_cmd(["sudo", "rm", "-f", transient_path], check=False)
 
-    exec_start = shlex.join(exec_args)
+    exec_start = _escape_systemd_value(shlex.join(exec_args))
     unit_content = (
         "[Unit]\n"
-        f"Description={description}\n"
+        f"Description={desc_safe}\n"
         "After=network-online.target\n"
         "Wants=network-online.target\n\n"
         "[Service]\n"
@@ -268,7 +303,7 @@ def _install_persistent_service(unit_name: str, description: str, exec_args: lis
         "RestartSec=5s\n"
         "StandardOutput=journal\n"
         "StandardError=journal\n"
-        f"SyslogIdentifier={unit_name}\n\n"
+        f"SyslogIdentifier={unit_safe}\n\n"
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     )
@@ -285,8 +320,9 @@ def _install_persistent_service(unit_name: str, description: str, exec_args: lis
 
 
 def cmd_bridge(args: argparse.Namespace) -> int:
-    source_c, target_c = args.source, args.target
-    unit_name = f"bigbang-synapse-{source_c}-to-{target_c}"
+    source_c = _validate_token(args.source, "source")
+    target_c = _validate_token(args.target, "target")
+    unit_name = _validate_token(f"bigbang-synapse-{source_c}-to-{target_c}", "unit_name")
     print(f"[*] Installing persistent Synaptic Conduit service: {unit_name} ({source_c} -> {target_c})...")
     _install_persistent_service(
         unit_name,
@@ -358,11 +394,12 @@ def cmd_route(args: argparse.Namespace) -> int:
 
     issue_id = int(time.time() * 1000) % 1_000_000_000
     payload = {"id": issue_id, "title": args.title, "body": args.body}
-    encoded = json.dumps(payload).replace("'", "'\\''")
-    fname = f"routed_{issue_id}.json"
+    fname = _validate_token(f"routed_{issue_id}.json", "filename")
+    q_payload = shlex.quote(json.dumps(payload))
+    q_dest = shlex.quote(f"/var/lib/bigbang/issues/{fname}")
     run_cmd([
         "incus", "exec", best_name, "--", "bash", "-c",
-        f"echo '{encoded}' > /var/lib/bigbang/issues/{fname} && chown bigbang:bigbang /var/lib/bigbang/issues/{fname}"
+        f"printf '%s\\n' {q_payload} > {q_dest} && chown bigbang:bigbang {q_dest}"
     ])
     print(f"[✓] Least-action routing chose {best_name} (action={best_action:.3f}) -> injected {fname}")
     return 0
@@ -416,8 +453,8 @@ def cmd_probe_loop(args: argparse.Namespace) -> int:
 
 def cmd_probe_daemon(args: argparse.Namespace) -> int:
     """Install and enable a persistent systemd telemetry probe daemon for a Body container."""
-    c_name = args.container
-    unit_name = f"bigbang-probe-{c_name}"
+    c_name = _validate_token(args.container, "container")
+    unit_name = _validate_token(f"bigbang-probe-{c_name}", "unit_name")
     _install_persistent_service(
         unit_name,
         f"bigBangEnv Live Domain Telemetry Probe for {c_name}",
@@ -485,21 +522,27 @@ def cmd_provision_keys(args: argparse.Namespace) -> int:
             if ident not in updated:
                 updated[ident] = _secrets.token_hex(32)
 
-    tmp = Path("/tmp/peer_secrets.json.tmp")
-    tmp.write_text(json.dumps(updated, sort_keys=True), encoding="utf-8")
-    run_cmd(["sudo", "mkdir", "-p", "/etc/bigbang"])
-    run_cmd(["sudo", "install", "-m", "0600", "-o", "root", "-g", "root", str(tmp), str(host_path)])
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="peer_secrets_", suffix=".json", delete=False, encoding="utf-8",
+    ) as fh:
+        tmp = Path(fh.name)
+        os.chmod(tmp, 0o600)
+        fh.write(json.dumps(updated, sort_keys=True))
+    try:
+        run_cmd(["sudo", "mkdir", "-p", "/etc/bigbang"])
+        run_cmd(["sudo", "install", "-m", "0600", "-o", "root", "-g", "root", str(tmp), str(host_path)])
 
-    for c in containers:
-        name = c["name"]
-        if c["status"] != "Running":
-            continue
-        run_cmd(["incus", "file", "push", str(tmp), f"{name}/etc/bigbang/peer_secrets.json"])
-        run_cmd([
-            "incus", "exec", name, "--", "bash", "-lc",
-            "chown root:bigbang /etc/bigbang/peer_secrets.json && chmod 0640 /etc/bigbang/peer_secrets.json"
-        ])
-    tmp.unlink(missing_ok=True)
+        for c in containers:
+            name = _validate_token(c["name"], "container")
+            if c["status"] != "Running":
+                continue
+            run_cmd(["incus", "file", "push", str(tmp), f"{name}/etc/bigbang/peer_secrets.json"])
+            run_cmd([
+                "incus", "exec", name, "--", "bash", "-lc",
+                "chown root:bigbang /etc/bigbang/peer_secrets.json && chmod 0640 /etc/bigbang/peer_secrets.json"
+            ])
+    finally:
+        tmp.unlink(missing_ok=True)
     print(f"[✓] Provisioned Skin peer_secrets for {len(containers)} containers ({len(updated)} identities).")
     return 0
 

@@ -417,3 +417,84 @@ def test_observatory_static_gltf_and_vendor_mime_types(tmp_path: Path):
         live_backend.stop()
         live_srv.shutdown()
         live_srv.server_close()
+
+
+def test_observatory_forensic_hardening_limits_errors_and_cache_preservation(monkeypatch, tmp_path: Path):
+    backend = ObservatoryBackend(demo=True)
+    srv = make_observatory_server(backend, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # 1. Oversized Content-Length rejected with 413
+        big_body = json.dumps({"zone": "alpha-sector", "spark": "x" * 70000, "kind": "curiosity"})
+        req = urllib.request.Request(
+            f"{base}/api/pulse",
+            data=big_body.encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=3.0)
+            assert False, "Expected 413 HTTPError"
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 413
+
+        # 2. >240 char spark rejected with 400
+        code, resp = _http_json(
+            f"{base}/api/pulse",
+            method="POST",
+            body={"zone": "alpha-sector", "spark": "a" * 241, "kind": "curiosity"},
+        )
+        assert code == 400 and resp["ok"] is False
+    finally:
+        backend.stop()
+        srv.shutdown()
+        srv.server_close()
+
+    # 3. Remote WorldClient network failure returns clean 503 JSON
+    down_backend = ObservatoryBackend(world_url="http://127.0.0.1:9")
+    dsrv = make_observatory_server(down_backend, host="127.0.0.1", port=0)
+    dport = dsrv.server_address[1]
+    dth = threading.Thread(target=dsrv.serve_forever, daemon=True)
+    dth.start()
+    try:
+        code, err_body = _http_json(
+            f"http://127.0.0.1:{dport}/api/pulse",
+            method="POST",
+            body={"zone": "alpha-sector", "spark": "Hello?", "kind": "curiosity"},
+        )
+        assert code in (502, 503) and err_body["ok"] is False
+    finally:
+        down_backend.stop()
+        dsrv.shutdown()
+        dsrv.server_close()
+
+    # 4. poll_incus_once preserves last good cache on incus list failure and reports cache_age_s
+    fake_containers = [{"name": "bb-alpha-sentinel", "status": "Running", "state": {"memory": {"usage": 16 * 1024 * 1024}}}]
+    fail_flag = {"fail": False}
+
+    class _FakeProc:
+        def __init__(self, returncode: int, stdout: str) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def _fake_run(cmd, **_kwargs):
+        if cmd[:2] == ["incus", "list"]:
+            if fail_flag["fail"]:
+                return _FakeProc(1, "")
+            return _FakeProc(0, json.dumps(fake_containers))
+        if cmd[:2] == ["incus", "exec"]:
+            return _FakeProc(0, '{"role":"sentinel"}\n---SPLIT---\n{"tick":5,"cells":{},"hormones":{},"operating_mode":"ALERT"}\n---SPLIT---\n')
+        return _FakeProc(1, "")
+
+    monkeypatch.setattr("bigbang.observatory.subprocess.run", _fake_run)
+    incus_backend = ObservatoryBackend(world_state_path=tmp_path / "missing.json", incus=True)
+    incus_backend.poll_incus_once()
+    assert len(incus_backend.get_universe()["beings"]) == 1
+    assert incus_backend.get_universe()["perf"]["cache_age_s"] is not None
+
+    fail_flag["fail"] = True
+    incus_backend.poll_incus_once()
+    assert len(incus_backend.get_universe()["beings"]) == 1

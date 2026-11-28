@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,8 @@ from .world import (
 )
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_PULSE_BYTES = 65536
+MAX_SPARK_CHARS = 240
 
 ZONE_LABELS: dict[str, str] = {
     "hub": "The Central Hearth",
@@ -1117,14 +1120,21 @@ class ObservatoryBackend:
                 wb_map = WorldClient(self.world_url, timeout=1.5).summary().get("bodies", {})
             except Exception:
                 wb_map = {}
+        containers: list[dict[str, Any]] | None = None
         try:
             res = subprocess.run(
                 ["incus", "list", "--format", "json"],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3.0, check=False,
             )
-            containers = json.loads(res.stdout) if (res.returncode == 0 and res.stdout.strip()) else []
+            if res.returncode == 0:
+                containers = json.loads(res.stdout) if res.stdout.strip() else []
         except Exception:
-            containers = []
+            containers = None
+
+        if containers is None:
+            with self._cache_lock:
+                self._incus_has_polled = True
+                return list(self._incus_cache_beings), dict(self._incus_cache_traces)
 
         bb_containers = [c for c in containers if str(c.get("name", "")).startswith("bb-")]
         raw_records: list[dict[str, Any]] = []
@@ -1195,22 +1205,23 @@ class ObservatoryBackend:
     def _collect_world_and_beings(self) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
         """Return (world_summary, entities_by_id, beings, traces_by_id)."""
         if self.source_mode == "demo" and self._demo_world is not None:
-            w = self._demo_world
-            summary = w.summary()
-            entities_by_id = {eid: ent.to_dict() for eid, ent in sorted(w.entities.items())}
-            raw_records: list[dict[str, Any]] = []
-            traces: dict[str, list[dict[str, Any]]] = {}
-            for bid, db in sorted(self._demo_beings.items()):
-                snap = db.kernel.snapshot()
-                wb = w.bodies.get(bid, {})
-                zone = str(wb.get("zone", db.initial_zone))
-                live_orgs = {name: org.summary(db.kernel) for name, org in db.organs.items()}
-                raw_records.append({
-                    "id": bid, "snap": snap, "role": db.role, "zone": zone,
-                    "live_organs": live_orgs, "wb": wb,
-                })
-                traces[bid] = list(db.trace_history[-25:])
-            return summary, entities_by_id, self._hydrate_beings(raw_records, summary), traces
+            with self.lock:
+                w = self._demo_world
+                summary = w.summary()
+                entities_by_id = {eid: ent.to_dict() for eid, ent in sorted(w.entities.items())}
+                raw_records: list[dict[str, Any]] = []
+                traces: dict[str, list[dict[str, Any]]] = {}
+                for bid, db in sorted(self._demo_beings.items()):
+                    snap = db.kernel.snapshot()
+                    wb = w.bodies.get(bid, {})
+                    zone = str(wb.get("zone", db.initial_zone))
+                    live_orgs = {name: org.summary(db.kernel) for name, org in db.organs.items()}
+                    raw_records.append({
+                        "id": bid, "snap": snap, "role": db.role, "zone": zone,
+                        "live_organs": live_orgs, "wb": wb,
+                    })
+                    traces[bid] = list(db.trace_history[-25:])
+                return summary, entities_by_id, self._hydrate_beings(raw_records, summary), traces
 
         summary: dict[str, Any] = {"tick": 0, "zones": {}, "bodies": {}, "recent_events": []}
         entities_by_id = {}
@@ -1258,114 +1269,123 @@ class ObservatoryBackend:
         return summary, entities_by_id, beings, traces
 
     def _get_cached_machine_stats(self) -> dict[str, Any]:
-        now = time.monotonic()
-        if self._machine_cache is not None and (now - self._machine_cache_ts) < 2.0:
-            return dict(self._machine_cache)
+        with self._cache_lock:
+            now = time.monotonic()
+            if self._machine_cache is not None and (now - self._machine_cache_ts) < 2.0:
+                return dict(self._machine_cache)
         stats = collect_machine_stats()
-        self._machine_cache = stats
-        self._machine_cache_ts = now
+        with self._cache_lock:
+            self._machine_cache = stats
+            self._machine_cache_ts = time.monotonic()
         return dict(stats)
 
     # ------------------------------------------------------------------- Public API Builders
     def get_universe(self) -> dict[str, Any]:
         t0 = time.perf_counter()
-        with self.lock:
-            summary, entities_by_id, beings, traces = self._collect_world_and_beings()
-            machine = self._get_cached_machine_stats()
-            tick = int(summary.get("tick", 0))
-            daylight = round(0.5 + 0.5 * math.sin(tick * 0.08), 3)
+        summary, entities_by_id, beings, traces = self._collect_world_and_beings()
+        machine = self._get_cached_machine_stats()
+        tick = int(summary.get("tick", 0))
+        daylight = round(0.5 + 0.5 * math.sin(tick * 0.08), 3)
 
-            # Zones
-            res_counts: dict[str, int] = {}
-            for b in beings:
-                z = b["zone"]
-                res_counts[z] = res_counts.get(z, 0) + 1
+        # Zones
+        res_counts: dict[str, int] = {}
+        for b in beings:
+            z = b["zone"]
+            res_counts[z] = res_counts.get(z, 0) + 1
 
-            zones_out: list[dict[str, Any]] = []
-            zone_lookup: dict[str, dict[str, Any]] = {}
-            raw_zones = summary.get("zones", {})
-            for zname, zdata in raw_zones.items():
-                epct, calm, mood, story = _describe_zone(zdata, res_counts.get(zname, 0))
-                defaults = _ZONE_COORDS.get(zname, (0.0, 0.0, 8.0, 130.0))
-                z_out = {
-                    "name": zname,
-                    "label": zone_label(zname),
-                    "neighbors": list(zdata.get("neighbors", [])),
-                    "energy_reserve": round(float(zdata.get("energy_reserve", 0.0)), 1),
-                    "max_energy": float(zdata.get("max_energy", 1000.0)),
-                    "energy_pct": epct,
-                    "ambient_entropy": round(float(zdata.get("ambient_entropy", 0.0)), 3),
-                    "hazard": round(float(zdata.get("hazard", 0.0)), 3),
-                    "calmness": calm,
-                    "mood": mood,
-                    "story": story,
-                    "x": round(float(zdata.get("x", defaults[0])), 2),
-                    "y": round(float(zdata.get("y", defaults[1])), 2),
-                    "z": round(float(zdata.get("z", defaults[2])), 2),
-                    "radius": round(float(zdata.get("radius", defaults[3])), 2),
-                }
-                zones_out.append(z_out)
-                zone_lookup[zname] = z_out
-
-            places = self._enrich_places(summary, zone_lookup, beings, tick)
-
-            # Entities
-            entities_out: list[dict[str, Any]] = []
-            for eid, edata in entities_by_id.items():
-                emood, estory = _describe_entity(edata)
-                entities_out.append({
-                    "entity_id": eid,
-                    "issue_id": int(edata.get("issue_id", 0)),
-                    "zone": str(edata.get("zone", "hub")),
-                    "kind": str(edata.get("kind", "curiosity")),
-                    "title": _natural_entity_title(str(edata.get("title", ""))),
-                    "body": str(edata.get("body", "")),
-                    "state": str(edata.get("state", "open")),
-                    "labels": list(edata.get("labels", [])),
-                    "owner": edata.get("owner"),
-                    "born_tick": int(edata.get("born_tick", 0)),
-                    "risk": round(float(edata.get("risk", 0.1)), 3),
-                    "resolved_by": edata.get("resolved_by"),
-                    "mood": emood,
-                    "story": estory,
-                })
-
-            # Chronicle
-            events = _story_from_world_events(summary.get("recent_events", []), entities_by_id)
-            events.extend(_story_from_body_traces(beings, traces))
-            events.extend(self._evolution_insights[-8:])
-            events.sort(key=lambda item: (item["tick"], item["id"]))
-            events = events[-24:]
-
-            # Narrative
-            narrative = self._compose_narrative(tick, zones_out, entities_out, beings, machine, events)
-            api_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-            return {
-                "source_mode": self.source_mode,
-                "narrative": narrative,
-                "machine": machine,
-                "world": {
-                    "tick": tick,
-                    "daylight": daylight,
-                    "zones": zones_out,
-                    "entities": entities_out,
-                    "lands": places["lands"],
-                    "homes": places["homes"],
-                    "playgrounds": places["playgrounds"],
-                    "paths": places["paths"],
-                    "doors": places["doors"],
-                    "competition": places["competition"],
-                },
-                "beings": beings,
-                "rewards_log": places["rewards_log"],
-                "evolution_insights": list(self._evolution_insights[-6:]),
-                "chronicle": {
-                    "chapters": list(CHRONICLE_CHAPTERS),
-                    "events": events,
-                },
-                "perf": {"api_ms": api_ms},
+        zones_out: list[dict[str, Any]] = []
+        zone_lookup: dict[str, dict[str, Any]] = {}
+        raw_zones = summary.get("zones", {})
+        for zname, zdata in raw_zones.items():
+            epct, calm, mood, story = _describe_zone(zdata, res_counts.get(zname, 0))
+            defaults = _ZONE_COORDS.get(zname, (0.0, 0.0, 8.0, 130.0))
+            z_out = {
+                "name": zname,
+                "label": zone_label(zname),
+                "neighbors": list(zdata.get("neighbors", [])),
+                "energy_reserve": round(float(zdata.get("energy_reserve", 0.0)), 1),
+                "max_energy": float(zdata.get("max_energy", 1000.0)),
+                "energy_pct": epct,
+                "ambient_entropy": round(float(zdata.get("ambient_entropy", 0.0)), 3),
+                "hazard": round(float(zdata.get("hazard", 0.0)), 3),
+                "calmness": calm,
+                "mood": mood,
+                "story": story,
+                "x": round(float(zdata.get("x", defaults[0])), 2),
+                "y": round(float(zdata.get("y", defaults[1])), 2),
+                "z": round(float(zdata.get("z", defaults[2])), 2),
+                "radius": round(float(zdata.get("radius", defaults[3])), 2),
             }
+            zones_out.append(z_out)
+            zone_lookup[zname] = z_out
+
+        places = self._enrich_places(summary, zone_lookup, beings, tick)
+
+        # Entities
+        entities_out: list[dict[str, Any]] = []
+        for eid, edata in entities_by_id.items():
+            emood, estory = _describe_entity(edata)
+            entities_out.append({
+                "entity_id": eid,
+                "issue_id": int(edata.get("issue_id", 0)),
+                "zone": str(edata.get("zone", "hub")),
+                "kind": str(edata.get("kind", "curiosity")),
+                "title": _natural_entity_title(str(edata.get("title", ""))),
+                "body": str(edata.get("body", "")),
+                "state": str(edata.get("state", "open")),
+                "labels": list(edata.get("labels", [])),
+                "owner": edata.get("owner"),
+                "born_tick": int(edata.get("born_tick", 0)),
+                "risk": round(float(edata.get("risk", 0.1)), 3),
+                "resolved_by": edata.get("resolved_by"),
+                "mood": emood,
+                "story": estory,
+            })
+
+        with self._cache_lock:
+            evo_recent = list(self._evolution_insights[-8:])
+            cache_age_s = (
+                round(max(0.0, time.monotonic() - self._incus_cache_ts), 2)
+                if self._incus_has_polled and self._incus_cache_ts > 0.0
+                else None
+            )
+
+        # Chronicle
+        events = _story_from_world_events(summary.get("recent_events", []), entities_by_id)
+        events.extend(_story_from_body_traces(beings, traces))
+        events.extend(evo_recent)
+        events.sort(key=lambda item: (item["tick"], item["id"]))
+        events = events[-24:]
+
+        # Narrative
+        narrative = self._compose_narrative(tick, zones_out, entities_out, beings, machine, events)
+        api_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        return {
+            "source_mode": self.source_mode,
+            "narrative": narrative,
+            "machine": machine,
+            "world": {
+                "tick": tick,
+                "daylight": daylight,
+                "zones": zones_out,
+                "entities": entities_out,
+                "lands": places["lands"],
+                "homes": places["homes"],
+                "playgrounds": places["playgrounds"],
+                "paths": places["paths"],
+                "doors": places["doors"],
+                "competition": places["competition"],
+            },
+            "beings": beings,
+            "rewards_log": places["rewards_log"],
+            "evolution_insights": evo_recent[-6:],
+            "chronicle": {
+                "chapters": list(CHRONICLE_CHAPTERS),
+                "events": events,
+            },
+            "perf": {"api_ms": api_ms, "cache_age_s": cache_age_s},
+        }
 
     @staticmethod
     def _enrich_places(
@@ -1619,97 +1639,98 @@ class ObservatoryBackend:
         }
 
     def get_being_world(self, being_id: str) -> dict[str, Any] | None:
-        with self.lock:
-            summary, entities_by_id, beings, _ = self._collect_world_and_beings()
-            target = next((b for b in beings if b["id"] == being_id), None)
-            if target is None:
-                return None
+        summary, entities_by_id, beings, _ = self._collect_world_and_beings()
+        target = next((b for b in beings if b["id"] == being_id), None)
+        if target is None:
+            return None
 
-            char = Character(**target["character"])
-            bs = BeliefSystem()
-            for item in target["beliefs"]:
-                bs.observe(
-                    item["proposition"],
-                    confirmed=item["confidence"] >= 0.5,
-                    tick=target["ticks"],
-                    weight=0.5,
-                )
-                if item["proposition"] in bs.beliefs:
-                    bs.beliefs[item["proposition"]].confidence = item["confidence"]
-                    bs.beliefs[item["proposition"]].evidence = item.get("evidence", 1)
+        char = Character(**target["character"])
+        bs = BeliefSystem()
+        for item in target["beliefs"]:
+            bs.observe(
+                item["proposition"],
+                confirmed=item["confidence"] >= 0.5,
+                tick=target["ticks"],
+                weight=0.5,
+            )
+            if item["proposition"] in bs.beliefs:
+                bs.beliefs[item["proposition"]].confidence = item["confidence"]
+                bs.beliefs[item["proposition"]].evidence = item.get("evidence", 1)
 
-            if self.source_mode == "demo" and self._demo_world is not None and being_id in self._demo_world.bodies:
-                rw = body_world(self._demo_world, being_id, character=char, beliefs=bs)
-                rw_dict = rw.to_dict()
-            else:
-                rw_dict = self._relative_world_from_summary(being_id, target["zone"], summary, entities_by_id, char, bs).to_dict()
+        rw_dict: dict[str, Any] | None = None
+        if self.source_mode == "demo" and self._demo_world is not None:
+            with self.lock:
+                if being_id in self._demo_world.bodies:
+                    rw_dict = body_world(self._demo_world, being_id, character=char, beliefs=bs).to_dict()
+        if rw_dict is None:
+            rw_dict = self._relative_world_from_summary(being_id, target["zone"], summary, entities_by_id, char, bs).to_dict()
 
             # Enrich observables with warm natural story
-            for obs in rw_dict.get("observables", []):
-                _, story = _describe_entity(obs)
-                obs["story"] = story
+        for obs in rw_dict.get("observables", []):
+            _, story = _describe_entity(obs)
+            obs["story"] = story
 
-            peer_count = sum(1 for b in beings if b["id"] != being_id and b["zone"] == target["zone"])
-            obs_count = len(rw_dict.get("observables", []))
-            where = zone_label(target["zone"])
-            peer_phrase = "no companions beside me right now" if peer_count == 0 else (
-                "one companion beside me" if peer_count == 1 else f"{peer_count} companions nearby"
-            )
-            obs_phrase = "a clear, quiet horizon" if obs_count == 0 else (
-                "one open wonder on my horizon" if obs_count == 1 else f"{obs_count} wonders drifting across my horizon"
-            )
-            rw_dict["story"] = f"From {where}, I sense {peer_phrase} and {obs_phrase}."
+        peer_count = sum(1 for b in beings if b["id"] != being_id and b["zone"] == target["zone"])
+        obs_count = len(rw_dict.get("observables", []))
+        where = zone_label(target["zone"])
+        peer_phrase = "no companions beside me right now" if peer_count == 0 else (
+            "one companion beside me" if peer_count == 1 else f"{peer_count} companions nearby"
+        )
+        obs_phrase = "a clear, quiet horizon" if obs_count == 0 else (
+            "one open wonder on my horizon" if obs_count == 1 else f"{obs_count} wonders drifting across my horizon"
+        )
+        rw_dict["story"] = f"From {where}, I sense {peer_phrase} and {obs_phrase}."
 
-            conscience_list = target["soul"]["conscience"]
-            conscience_phrases = [CONSCIENCE_PHRASES.get(c, c.replace("_", " ").capitalize()) for c in conscience_list]
+        conscience_list = target["soul"]["conscience"]
+        conscience_phrases = [CONSCIENCE_PHRASES.get(c, c.replace("_", " ").capitalize()) for c in conscience_list]
 
-            beliefs_out = [
-                {
-                    "proposition": b["proposition"],
-                    "story": b["story"],
-                    "confidence": b["confidence"],
-                    "evidence": b.get("evidence", 1),
-                }
-                for b in target["beliefs"]
-            ]
-
-            calling_phrases = {
-                "sentinel": "to keep quiet watch and safeguard the sanctuary's peace",
-                "triage": "to greet arriving ripples and sort them with care",
-                "planner": "to weave distant possibilities into calm pathways",
-                "auditor": "to trace every action with truth and gentle integrity",
-                "executor": "to carry helpful deeds steadily through to completion",
-                "scout": "to explore distant trails and bring warm tidings home",
-                "artisan": "to shape passing sparks into thoughtful, lasting craft",
-                "arbiter": "to preside with fairness and celebrate shared harmony",
-                "weaver": "to connect companions across doors with living threads",
-                "general": "to wander thoughtfully and tend whatever needs a gentle hand",
+        beliefs_out = [
+            {
+                "proposition": b["proposition"],
+                "story": b["story"],
+                "confidence": b["confidence"],
+                "evidence": b.get("evidence", 1),
             }
-            raw_calling = str(target["soul"]["calling"])
-            calling_phrase = calling_phrases.get(raw_calling, f"to serve with care as {raw_calling}")
-            voice_intro = (
-                f"I am {target['name']}, keeping gentle watch in {where}. "
-                f"My calling is {calling_phrase}, and right now I feel {target['mood_phrase']}."
-            )
+            for b in target["beliefs"]
+        ]
 
-            return {
-                "being": target,
-                "body_world": rw_dict,
-                "soul": {
-                    **target["soul"],
-                    "conscience_phrases": conscience_phrases,
-                },
-                "character": target["character"],
-                "anatomy": target["anatomy"],
-                "home": target["home"],
-                "location": target["location"],
-                "honor": target["honor"],
-                "rewards": target["rewards"],
-                "punishments": target["punishments"],
-                "beliefs": beliefs_out,
-                "organs": target["organs"],
-                "voice_intro": voice_intro,
-            }
+        calling_phrases = {
+            "sentinel": "to keep quiet watch and safeguard the sanctuary's peace",
+            "triage": "to greet arriving ripples and sort them with care",
+            "planner": "to weave distant possibilities into calm pathways",
+            "auditor": "to trace every action with truth and gentle integrity",
+            "executor": "to carry helpful deeds steadily through to completion",
+            "scout": "to explore distant trails and bring warm tidings home",
+            "artisan": "to shape passing sparks into thoughtful, lasting craft",
+            "arbiter": "to preside with fairness and celebrate shared harmony",
+            "weaver": "to connect companions across doors with living threads",
+            "general": "to wander thoughtfully and tend whatever needs a gentle hand",
+        }
+        raw_calling = str(target["soul"]["calling"])
+        calling_phrase = calling_phrases.get(raw_calling, f"to serve with care as {raw_calling}")
+        voice_intro = (
+            f"I am {target['name']}, keeping gentle watch in {where}. "
+            f"My calling is {calling_phrase}, and right now I feel {target['mood_phrase']}."
+        )
+
+        return {
+            "being": target,
+            "body_world": rw_dict,
+            "soul": {
+                **target["soul"],
+                "conscience_phrases": conscience_phrases,
+            },
+            "character": target["character"],
+            "anatomy": target["anatomy"],
+            "home": target["home"],
+            "location": target["location"],
+            "honor": target["honor"],
+            "rewards": target["rewards"],
+            "punishments": target["punishments"],
+            "beliefs": beliefs_out,
+            "organs": target["organs"],
+            "voice_intro": voice_intro,
+        }
 
     @staticmethod
     def _relative_world_from_summary(
@@ -1795,12 +1816,14 @@ class ObservatoryBackend:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
 
         cleaned_spark = spark.strip()
+        if len(cleaned_spark) > MAX_SPARK_CHARS:
+            raise ValueError(f"Spark must be {MAX_SPARK_CHARS} characters or fewer.")
         if cleaned_kind in ("curiosity", "incident") and not cleaned_spark:
             raise ValueError("Please share a spark or thought before sending it into the world.")
 
-        with self.lock:
-            if cleaned_kind == "door":
-                if self.source_mode == "demo" and self._demo_world is not None:
+        if cleaned_kind == "door":
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
                     w = self._demo_world
                     did = door_id or next(iter(sorted(w.doors)), None)
                     if not did or did not in w.doors:
@@ -1808,19 +1831,20 @@ class ObservatoryBackend:
                     res = w.toggle_door(did)
                     door_obj = res["door"]
                     tick = w.tick
-                elif self.world_url:
-                    client = WorldClient(self.world_url, timeout=2.5)
-                    summary = client.summary()
-                    doors_list = summary.get("doors", [])
-                    did = door_id or (doors_list[0]["id"] if doors_list else None)
-                    if not did:
-                        raise ValueError("No matching doorway was found in the sanctuary.")
-                    res = client.toggle_door(did)
-                    if not res.get("ok"):
-                        raise ValueError("That doorway could not be changed right now.")
-                    door_obj = res["door"]
-                    tick = int(summary.get("tick", 0))
-                else:
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                summary = client.summary()
+                doors_list = summary.get("doors", [])
+                did = door_id or (doors_list[0]["id"] if doors_list else None)
+                if not did:
+                    raise ValueError("No matching doorway was found in the sanctuary.")
+                res = client.toggle_door(did)
+                if not res.get("ok"):
+                    raise ValueError("That doorway could not be changed right now.")
+                door_obj = res["door"]
+                tick = int(summary.get("tick", 0))
+            else:
+                with self.lock:
                     w = SharedWorld(state_path=self.world_state_path)
                     did = door_id or next(iter(sorted(w.doors)), None)
                     if not did or did not in w.doors:
@@ -1829,48 +1853,50 @@ class ObservatoryBackend:
                     door_obj = res["door"]
                     tick = w.tick
 
-                za = zone_label(str(door_obj.get("zone_a", "hub")))
-                zb = zone_label(str(door_obj.get("zone_b", "hub")))
-                dstate = str(door_obj.get("state", "open"))
-                ack = (
-                    f"The doorway between {za} and {zb} is now gently guarded."
-                    if dstate == "guarded"
-                    else f"The doorway between {za} and {zb} now stands open in warm welcome."
-                )
-                return {
-                    "ok": True,
-                    "kind": "door",
-                    "door": door_obj,
-                    "acknowledgment": ack,
-                    "spoken_reply": ack,
-                    "world_tick": tick,
-                }
+            za = zone_label(str(door_obj.get("zone_a", "hub")))
+            zb = zone_label(str(door_obj.get("zone_b", "hub")))
+            dstate = str(door_obj.get("state", "open"))
+            ack = (
+                f"The doorway between {za} and {zb} is now gently guarded."
+                if dstate == "guarded"
+                else f"The doorway between {za} and {zb} now stands open in warm welcome."
+            )
+            return {
+                "ok": True,
+                "kind": "door",
+                "door": door_obj,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": tick,
+            }
 
-            if cleaned_kind == "evolve":
-                role = "general"
-                tick = 0
-                if self.source_mode == "demo" and self._demo_world is not None:
+        if cleaned_kind == "evolve":
+            role = "general"
+            tick = 0
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
                     tick = self._demo_world.tick
                     if body_id and body_id in self._demo_beings:
                         role = self._demo_beings[body_id].role
-                elif self.world_url:
-                    try:
-                        summary = WorldClient(self.world_url, timeout=2.0).summary()
-                        tick = int(summary.get("tick", 0))
-                        if body_id and body_id in summary.get("bodies", {}):
-                            role = str(summary["bodies"][body_id].get("role", "general"))
-                    except Exception:
-                        pass
+            elif self.world_url:
+                try:
+                    summary = WorldClient(self.world_url, timeout=2.0).summary()
+                    tick = int(summary.get("tick", 0))
+                    if body_id and body_id in summary.get("bodies", {}):
+                        role = str(summary["bodies"][body_id].get("role", "general"))
+                except Exception:
+                    pass
 
-                seed_genome = Genome(identity=f"body-{role}", role=role)
-                champion, history = evolve_generation(
-                    seed_genome, generations=1, population_size=2, seed=tick + 7,
-                )
-                best_score = max((h.get("fitness", 0.0) for h in history), default=90.0)
-                insight = (
-                    f"A gentle trait trial for {role} found calm harmony "
-                    f"(balance score {best_score:.1f}, zero safety breaches) with steady memory rhythm."
-                )
+            seed_genome = Genome(identity=f"body-{role}", role=role)
+            champion, history = evolve_generation(
+                seed_genome, generations=1, population_size=2, seed=tick + 7,
+            )
+            best_score = max((h.get("fitness", 0.0) for h in history), default=90.0)
+            insight = (
+                f"A gentle trait trial for {role} found calm harmony "
+                f"(balance score {best_score:.1f}, zero safety breaches) with steady memory rhythm."
+            )
+            with self._cache_lock:
                 beat = {
                     "id": f"evo-{tick}-{len(self._evolution_insights) + 1}",
                     "tick": tick,
@@ -1884,162 +1910,169 @@ class ObservatoryBackend:
                 self._evolution_insights.append(beat)
                 if len(self._evolution_insights) > 12:
                     del self._evolution_insights[:-12]
-                return {
-                    "ok": True,
-                    "kind": "evolve",
-                    "insight": insight,
-                    "champion": {
-                        "identity": champion.identity,
-                        "role": champion.role,
-                        "fitness": round(float(best_score), 2),
-                        "myelin_min_support": champion.myelin_min_support,
-                        "myelin_min_span": champion.myelin_min_span,
-                    },
-                    "acknowledgment": insight,
-                    "spoken_reply": f"A gentle adaptation trial finished for {role} with full safety.",
-                    "world_tick": tick,
-                }
-            if cleaned_kind == "competition":
-                title = cleaned_spark or "Starlight Harmony Trial"
-                trial_kind = "triage_race" if "race" in title.lower() else "harmony_trial"
-                if self.source_mode == "demo" and self._demo_world is not None:
+            return {
+                "ok": True,
+                "kind": "evolve",
+                "insight": insight,
+                "champion": {
+                    "identity": champion.identity,
+                    "role": champion.role,
+                    "fitness": round(float(best_score), 2),
+                    "myelin_min_support": champion.myelin_min_support,
+                    "myelin_min_span": champion.myelin_min_span,
+                },
+                "acknowledgment": insight,
+                "spoken_reply": f"A gentle adaptation trial finished for {role} with full safety.",
+                "world_tick": tick,
+            }
+        if cleaned_kind == "competition":
+            title = cleaned_spark or "Starlight Harmony Trial"
+            trial_kind = "triage_race" if "race" in title.lower() else "harmony_trial"
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
                     comp = self._demo_world.start_competition(title, kind=trial_kind, duration=12)
                     self._demo_world.step(1)
                     tick = self._demo_world.tick
-                elif self.world_url:
-                    client = WorldClient(self.world_url, timeout=2.5)
-                    comp = client.start_competition(title, kind=trial_kind)
-                    tick = int(client.summary().get("tick", 0))
-                else:
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                comp = client.start_competition(title, kind=trial_kind)
+                tick = int(client.summary().get("tick", 0))
+            else:
+                with self.lock:
                     w = SharedWorld(state_path=self.world_state_path)
                     comp = w.start_competition(title, kind=trial_kind, duration=12)
                     tick = w.tick
-                return {
-                    "ok": True,
-                    "kind": "competition",
-                    "acknowledgment": f"\"{comp['title']}\" has opened in Starlight Playground! Companions are gathering to shine together.",
-                    "spoken_reply": f"A new friendly trial, {comp['title']}, has begun in Starlight Playground.",
-                    "competition": comp,
-                    "world_tick": tick,
-                }
+            return {
+                "ok": True,
+                "kind": "competition",
+                "acknowledgment": f"\"{comp['title']}\" has opened in Starlight Playground! Companions are gathering to shine together.",
+                "spoken_reply": f"A new friendly trial, {comp['title']}, has begun in Starlight Playground.",
+                "competition": comp,
+                "world_tick": tick,
+            }
 
-            if cleaned_kind in ("reward", "punishment"):
-                reason = cleaned_spark or ("graceful stewardship" if cleaned_kind == "reward" else "stepping beyond gentle bounds")
-                if self.source_mode == "demo" and self._demo_world is not None:
-                    w = self._demo_world
-                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to receive this action.")
-                    res = (
-                        w.award_reward(bid, honor=1, reason=reason)
-                        if cleaned_kind == "reward"
-                        else w.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
-                    )
-                    tick = w.tick
-                    who = being_display_name(bid)
-                elif self.world_url:
-                    client = WorldClient(self.world_url, timeout=2.5)
-                    summary = client.summary()
-                    bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to receive this action.")
-                    res = (
-                        client.award_reward(bid, honor=1, reason=reason)
-                        if cleaned_kind == "reward"
-                        else client.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
-                    )
-                    tick = int(summary.get("tick", 0))
-                    who = being_display_name(bid)
-                else:
-                    w = SharedWorld(state_path=self.world_state_path)
-                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to receive this action.")
-                    res = (
-                        w.award_reward(bid, honor=1, reason=reason)
-                        if cleaned_kind == "reward"
-                        else w.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
-                    )
-                    tick = w.tick
-                    who = being_display_name(bid)
-
-                ack = (
-                    f"{who} received golden honor for {reason}."
-                    if cleaned_kind == "reward"
-                    else f"{who} paused for gentle reflection after {reason}."
-                )
-                return {
-                    "ok": True,
-                    "kind": cleaned_kind,
-                    "acknowledgment": ack,
-                    "spoken_reply": ack,
-                    "result": res,
-                    "world_tick": tick,
-                }
-
-            if cleaned_kind == "move":
-                dest = target_zone or zone
-                if self.source_mode == "demo" and self._demo_world is not None:
-                    w = self._demo_world
-                    if dest not in w.zones:
-                        raise ValueError(f"Unknown habitat '{dest}'.")
-                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to journey.")
-                    cur = w.bodies[bid]["zone"]
-                    step_zone = dest if dest in w.zones[cur].neighbors else (self._next_step_toward(w.zones, cur, dest) or dest)
-                    move_res = w.move(bid, step_zone)
-                    tick = w.tick
-                    who = being_display_name(bid)
-                elif self.world_url:
-                    client = WorldClient(self.world_url, timeout=2.5)
-                    summary = client.summary()
-                    zones_map = summary.get("zones", {})
-                    if dest not in zones_map:
-                        raise ValueError(f"Unknown habitat '{dest}'.")
-                    bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to journey.")
-                    cur = summary["bodies"][bid]["zone"]
-                    neighbors = zones_map[cur].get("neighbors", [])
-                    step_zone = dest if dest in neighbors else (self._next_step_toward(zones_map, cur, dest) or dest)
-                    move_res = client.move(bid, step_zone)
-                    tick = int(summary.get("tick", 0))
-                    who = being_display_name(bid)
-                else:
-                    w = SharedWorld(state_path=self.world_state_path)
-                    if dest not in w.zones:
-                        raise ValueError(f"Unknown habitat '{dest}'.")
-                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
-                    if not bid:
-                        raise ValueError("No inhabitants are present to journey.")
-                    cur = w.bodies[bid]["zone"]
-                    step_zone = dest if dest in w.zones[cur].neighbors else (self._next_step_toward(w.zones, cur, dest) or dest)
-                    move_res = w.move(bid, step_zone)
-                    tick = w.tick
-                    who = being_display_name(bid)
-
-                if not move_res.get("moved"):
-                    reason = move_res.get("reason", "resting")
-                    raise ValueError(f"{who} could not cross right now ({reason}).")
-                where_dest = zone_label(str(move_res.get("zone", dest)))
-                ack = f"{who} stepped gracefully through the luminous doorway into {where_dest}."
-                return {
-                    "ok": True,
-                    "kind": "move",
-                    "acknowledgment": ack,
-                    "spoken_reply": ack,
-                    "moved_to": move_res.get("zone"),
-                    "door": move_res.get("door"),
-                    "world_tick": tick,
-                }
-
-            # Standard curiosity / incident spark
-            prefix = "[question]" if cleaned_kind == "curiosity" else "[bug]"
-            title = cleaned_spark if cleaned_spark.startswith("[") else f"{prefix} {cleaned_spark}"
-            risk = 0.08 if cleaned_kind == "curiosity" else 0.35
-
+        if cleaned_kind in ("reward", "punishment"):
+            reason = cleaned_spark or ("graceful stewardship" if cleaned_kind == "reward" else "stepping beyond gentle bounds")
             if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    w = self._demo_world
+                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
+                    if not bid:
+                        raise ValueError("No inhabitants are present to receive this action.")
+                    res = (
+                        w.award_reward(bid, honor=1, reason=reason)
+                        if cleaned_kind == "reward"
+                        else w.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
+                    )
+                    tick = w.tick
+                    who = being_display_name(bid)
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                summary = client.summary()
+                bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
+                if not bid:
+                    raise ValueError("No inhabitants are present to receive this action.")
+                res = (
+                    client.award_reward(bid, honor=1, reason=reason)
+                    if cleaned_kind == "reward"
+                    else client.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
+                )
+                tick = int(summary.get("tick", 0))
+                who = being_display_name(bid)
+            else:
+                with self.lock:
+                    w = SharedWorld(state_path=self.world_state_path)
+                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
+                    if not bid:
+                        raise ValueError("No inhabitants are present to receive this action.")
+                    res = (
+                        w.award_reward(bid, honor=1, reason=reason)
+                        if cleaned_kind == "reward"
+                        else w.apply_punishment(bid, penalty=1, reason=reason, guard_door=True)
+                    )
+                    tick = w.tick
+                    who = being_display_name(bid)
+
+            ack = (
+                f"{who} received golden honor for {reason}."
+                if cleaned_kind == "reward"
+                else f"{who} paused for gentle reflection after {reason}."
+            )
+            return {
+                "ok": True,
+                "kind": cleaned_kind,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "result": res,
+                "world_tick": tick,
+            }
+
+        if cleaned_kind == "move":
+            dest = target_zone or zone
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    w = self._demo_world
+                    if dest not in w.zones:
+                        raise ValueError(f"Unknown habitat '{dest}'.")
+                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
+                    if not bid:
+                        raise ValueError("No inhabitants are present to journey.")
+                    cur = w.bodies[bid]["zone"]
+                    step_zone = dest if dest in w.zones[cur].neighbors else (self._next_step_toward(w.zones, cur, dest) or dest)
+                    move_res = w.move(bid, step_zone)
+                    tick = w.tick
+                    who = being_display_name(bid)
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                summary = client.summary()
+                zones_map = summary.get("zones", {})
+                if dest not in zones_map:
+                    raise ValueError(f"Unknown habitat '{dest}'.")
+                bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
+                if not bid:
+                    raise ValueError("No inhabitants are present to journey.")
+                cur = summary["bodies"][bid]["zone"]
+                neighbors = zones_map[cur].get("neighbors", [])
+                step_zone = dest if dest in neighbors else (self._next_step_toward(zones_map, cur, dest) or dest)
+                move_res = client.move(bid, step_zone)
+                tick = int(summary.get("tick", 0))
+                who = being_display_name(bid)
+            else:
+                with self.lock:
+                    w = SharedWorld(state_path=self.world_state_path)
+                    if dest not in w.zones:
+                        raise ValueError(f"Unknown habitat '{dest}'.")
+                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
+                    if not bid:
+                        raise ValueError("No inhabitants are present to journey.")
+                    cur = w.bodies[bid]["zone"]
+                    step_zone = dest if dest in w.zones[cur].neighbors else (self._next_step_toward(w.zones, cur, dest) or dest)
+                    move_res = w.move(bid, step_zone)
+                    tick = w.tick
+                    who = being_display_name(bid)
+
+            if not move_res.get("moved"):
+                reason = move_res.get("reason", "resting")
+                raise ValueError(f"{who} could not cross right now ({reason}).")
+            where_dest = zone_label(str(move_res.get("zone", dest)))
+            ack = f"{who} stepped gracefully through the luminous doorway into {where_dest}."
+            return {
+                "ok": True,
+                "kind": "move",
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "moved_to": move_res.get("zone"),
+                "door": move_res.get("door"),
+                "world_tick": tick,
+            }
+
+        # Standard curiosity / incident spark
+        prefix = "[question]" if cleaned_kind == "curiosity" else "[bug]"
+        title = cleaned_spark if cleaned_spark.startswith("[") else f"{prefix} {cleaned_spark}"
+        risk = 0.08 if cleaned_kind == "curiosity" else 0.35
+
+        if self.source_mode == "demo" and self._demo_world is not None:
+            with self.lock:
                 if zone not in self._demo_world.zones:
                     raise ValueError(f"Unknown habitat '{zone}'.")
                 ent = self._demo_world.spawn_entity(
@@ -2061,24 +2094,25 @@ class ObservatoryBackend:
                     for bid, db in self._demo_beings.items()
                     if self._demo_world.bodies.get(bid, {}).get("zone") == zone
                 ]
-            elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
-                ent_dict = client.spawn_entity(
-                    zone,
-                    kind=cleaned_kind,
-                    title=title,
-                    body=cleaned_spark,
-                    risk=risk,
-                    ttl=80,
-                )
-                summary = client.summary()
-                tick = int(summary.get("tick", 0))
-                residents = [
-                    being_display_name(bid, str(b.get("role", "general")))
-                    for bid, b in summary.get("bodies", {}).items()
-                    if b.get("zone") == zone
-                ]
-            else:
+        elif self.world_url:
+            client = WorldClient(self.world_url, timeout=2.5)
+            ent_dict = client.spawn_entity(
+                zone,
+                kind=cleaned_kind,
+                title=title,
+                body=cleaned_spark,
+                risk=risk,
+                ttl=80,
+            )
+            summary = client.summary()
+            tick = int(summary.get("tick", 0))
+            residents = [
+                being_display_name(bid, str(b.get("role", "general")))
+                for bid, b in summary.get("bodies", {}).items()
+                if b.get("zone") == zone
+            ]
+        else:
+            with self.lock:
                 w = SharedWorld(state_path=self.world_state_path)
                 if zone not in w.zones:
                     raise ValueError(f"Unknown habitat '{zone}'.")
@@ -2206,7 +2240,13 @@ def make_observatory_server(
                 self._send_json(404, {"ok": False, "error": "Endpoint not found"})
                 return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
+                raw_len = self.headers.get("Content-Length", "0")
+                length = int(raw_len)
+                if length < 0:
+                    raise ValueError("Invalid Content-Length header.")
+                if length > MAX_PULSE_BYTES:
+                    self._send_json(413, {"ok": False, "error": f"Request body too large (max {MAX_PULSE_BYTES} bytes)."})
+                    return
                 raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
                 body = json.loads(raw) if raw.strip() else {}
                 if not isinstance(body, dict):
@@ -2226,7 +2266,11 @@ def make_observatory_server(
                     door_id=str(door_id) if door_id else None,
                 )
                 self._send_json(200, result)
-            except (ValueError, json.JSONDecodeError) as exc:
+            except urllib.error.HTTPError as exc:
+                self._send_json(502, {"ok": False, "error": f"The shared world returned HTTP {exc.code}."})
+            except (urllib.error.URLError, TimeoutError, OSError):
+                self._send_json(503, {"ok": False, "error": "The shared world could not be reached right now."})
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
 
     return ThreadingHTTPServer((host, port), _ObservatoryHandler)

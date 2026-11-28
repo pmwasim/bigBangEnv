@@ -153,3 +153,45 @@ def test_shared_world_choreograph_and_door_toggle():
     assert w.competition is not None
     assert any(a.startswith("move:") for a in seen_actions)
     assert any(d["crossings"] > 0 for d in w.doors.values())
+
+
+def test_shared_world_hardening_tiebreak_finished_act_save_and_choreograph(tmp_path):
+    state_file = tmp_path / "atomic_world.json"
+    w = SharedWorld(state_path=state_file)
+    w.enter("body-a", role="sentinel", zone="alpha-sector")
+    w.enter("body-z", role="sentinel", zone="alpha-sector")
+
+    # 1. Tie-breaker picks lexicographically smallest body_id on equal scores
+    w.start_competition("Tie Trial", duration=3)
+    assert w.competition is not None
+    w.competition["scores"] = {"body-z": 5.0, "body-a": 5.0}
+    w.step(3)
+    assert w.competition["status"] == "completed"
+    assert w.competition["winner"] == "body-a"
+
+    # 2. Reject act() on resolved and decayed entities
+    ent_done = w.spawn_entity("alpha-sector", title="[bug] solved", ttl=20)
+    assert w.act("body-a", ent_done.issue_id, verb="close")["ok"] is True
+    actions_before = w.bodies["body-a"]["actions_completed"]
+    refused_resolved = w.act("body-a", ent_done.issue_id, verb="label", label="bug")
+    assert refused_resolved["ok"] is False and refused_resolved["reason"] == "entity_resolved"
+    assert w.bodies["body-a"]["actions_completed"] == actions_before
+
+    ent_old = w.spawn_entity("alpha-sector", title="[bug] fading", ttl=1)
+    w.step(2)
+    assert ent_old.state == "decayed"
+    refused_decayed = w.act("body-a", ent_old.issue_id, verb="label", label="bug")
+    assert refused_decayed["ok"] is False and refused_decayed["reason"] == "entity_decayed"
+
+    # 3. choreograph() keeps scanning if an earlier high-hazard zone has no eligible resident
+    w.zones["alpha-sector"].hazard = 0.8
+    w.bodies["body-a"]["penance_ticks"] = 2
+    w.bodies["body-z"]["penance_ticks"] = 2
+    w.enter("body-b", role="executor", zone="beta-sector")
+    w.zones["beta-sector"].hazard = 0.8
+    res = w.choreograph()
+    assert "punishment:body-b" in res["actions"]
+
+    # 4. Atomic save leaves no leftover .tmp files
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert state_file.exists()
