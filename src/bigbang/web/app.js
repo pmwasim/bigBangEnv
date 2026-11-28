@@ -1,6 +1,8 @@
 // The Living Cosmos — Pure ES Module 3D Embodied World, Voice & Chimes
 
 const POLL_INTERVAL_MS = 3200;
+const MIN_ZOOM = 0.35;
+const MAX_ZOOM = 6.0;
 const RING_RADIUS_LARGE = 32;
 const RING_RADIUS_SMALL_OUTER = 26;
 const RING_RADIUS_SMALL_INNER = 19;
@@ -144,7 +146,8 @@ const state = {
   canvasHeight: 0,
   dpr: 1,
   camera: {
-    mode: "iso", // "iso" | "arena" | "follow"
+    mode: "iso", // "iso" | "arena" | "follow" | "inspect"
+    dragMode: "orbit", // "orbit" | "pan"
     yaw: -0.34,
     pitch: 0.72,
     zoom: 0.92,
@@ -161,7 +164,11 @@ const state = {
     dragMoved: false,
     lastPointerX: 0,
     lastPointerY: 0,
+    activePointers: new Map(),
+    pinchDist: null,
+    pinchMid: null,
   },
+  activePlace: null,
 };
 
 // DOM references
@@ -180,8 +187,10 @@ const beingsStripEl = document.getElementById("beings-strip");
 const camIsoBtn = document.getElementById("cam-iso-btn");
 const camArenaBtn = document.getElementById("cam-arena-btn");
 const camFollowBtn = document.getElementById("cam-follow-btn");
+const camDragModeBtn = document.getElementById("cam-drag-mode-btn");
 const camZoomInBtn = document.getElementById("cam-zoom-in");
 const camZoomOutBtn = document.getElementById("cam-zoom-out");
+const camZoomLevelBtn = document.getElementById("cam-zoom-level");
 const competitionBannerEl = document.getElementById("competition-banner");
 const competitionTextEl = document.getElementById("competition-text");
 const playgroundPopoverEl = document.getElementById("playground-popover");
@@ -189,9 +198,21 @@ const playgroundCloseBtn = document.getElementById("playground-close-btn");
 const podiumTitleEl = document.getElementById("podium-title");
 const podiumStoryEl = document.getElementById("podium-story");
 const podiumRunTrialBtn = document.getElementById("podium-run-trial-btn");
+const podiumCloseupBtn = document.getElementById("podium-closeup-btn");
+const podiumOverviewBtn = document.getElementById("podium-overview-btn");
 const podiumCountdownEl = document.getElementById("podium-countdown");
 const playgroundPodiumEl = document.getElementById("playground-podium");
 const playgroundRewardsListEl = document.getElementById("playground-rewards-list");
+
+// World Object Inspector Popover DOM
+const placePopoverEl = document.getElementById("place-popover");
+const placeEyebrowEl = document.getElementById("place-eyebrow");
+const placeTitleEl = document.getElementById("place-title");
+const placeCloseBtn = document.getElementById("place-close-btn");
+const placeStoryEl = document.getElementById("place-story");
+const placeMetaEl = document.getElementById("place-meta");
+const placeChildrenEl = document.getElementById("place-children");
+const placeActionsEl = document.getElementById("place-actions");
 
 // Voice & Sound DOM
 const voicePillBtn = document.getElementById("voice-sound-btn");
@@ -238,6 +259,8 @@ const drawerZoneRoleEl = document.getElementById("drawer-zone-role");
 const drawerBeingNameEl = document.getElementById("drawer-being-name");
 const drawerMoodPhraseEl = document.getElementById("drawer-mood-phrase");
 const hearBeingBtn = document.getElementById("hear-being-btn");
+const beingCloseupBtn = document.getElementById("being-closeup-btn");
+const beingOverviewBtn = document.getElementById("being-overview-btn");
 const drawerKarmaPillEl = document.getElementById("drawer-karma-pill");
 const drawerLifePlaceEl = document.getElementById("drawer-life-place");
 const drawerAnatomyListEl = document.getElementById("drawer-anatomy-list");
@@ -508,11 +531,13 @@ function resizeCanvas() {
   if (state.canvasWidth <= 760 && state.camera.mode === "iso") {
     state.camera.targetZoom = 0.76;
     state.camera.zoom = 0.76;
+    updateZoomLabel();
   }
 
   positionPopoverInViewport(voicePopoverEl, voicePillBtn);
   positionPopoverInViewport(vitalityPopoverEl, vitalityPillBtn);
   positionPopoverInViewport(playgroundPopoverEl, competitionBannerEl);
+  positionPopoverInViewport(placePopoverEl, competitionBannerEl);
 }
 
 function project3D(wx, wy, wz) {
@@ -540,7 +565,7 @@ function project3D(wx, wy, wz) {
 
   const drawerShift = state.selectedBeingId && state.canvasWidth > 980 ? -185 : 0;
   const cx = state.canvasWidth * 0.5 + drawerShift;
-  const cyScreen = state.canvasHeight * (isPhone ? 0.42 : 0.43);
+  const cyScreen = state.canvasHeight * (isPhone ? 0.45 : 0.43);
 
   return {
     sx: cx + x1 * scale,
@@ -749,6 +774,50 @@ function triggerFilament(fromZone, toZone, color = "#f6c46d") {
   });
 }
 
+function clampZoom(z) {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+}
+
+function updateZoomLabel() {
+  if (!camZoomLevelBtn) return;
+  const pct = Math.round((state.camera.targetZoom || 1) * 100);
+  camZoomLevelBtn.textContent = `${pct}%`;
+}
+
+function panCameraByScreenDelta(dx, dy) {
+  const cam = state.camera;
+  const isPhone = state.canvasWidth <= 760;
+  const baseScale = isPhone ? (state.canvasWidth / 560) : (Math.min(state.canvasWidth, state.canvasHeight) / 840);
+  const worldPerPx = 1 / Math.max(0.2, cam.zoom * baseScale);
+  const cosY = Math.cos(cam.yaw);
+  const sinY = Math.sin(cam.yaw);
+  const panSpeed = worldPerPx * 0.95;
+  const gx = -dx * panSpeed;
+  const gy = (-dy * panSpeed) / Math.max(0.35, Math.cos(cam.pitch));
+  cam.targetTx = Math.max(-750, Math.min(750, cam.targetTx + gx * cosY + gy * sinY));
+  cam.targetTy = Math.max(-650, Math.min(850, cam.targetTy - gx * sinY + gy * cosY));
+  if (cam.mode === "follow") setCameraMode("inspect");
+}
+
+function focusWorldPoint(wx, wy, wz = 12, minZoom = 2.4, mode = "inspect") {
+  const cam = state.camera;
+  cam.targetTx = Number(wx ?? 0);
+  cam.targetTy = Number(wy ?? 0);
+  cam.targetTz = Number(wz ?? 12);
+  cam.targetZoom = clampZoom(Math.max(cam.targetZoom, minZoom));
+  cam.mode = mode;
+  [camIsoBtn, camArenaBtn, camFollowBtn].forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.cam === mode);
+  });
+  updateZoomLabel();
+}
+
+function resetOverview() {
+  placePopoverEl?.classList.add("hidden");
+  state.activePlace = null;
+  setCameraMode("iso");
+}
+
 function setCameraMode(mode) {
   state.camera.mode = mode;
   [camIsoBtn, camArenaBtn, camFollowBtn].forEach((btn) => {
@@ -768,13 +837,14 @@ function setCameraMode(mode) {
     state.camera.targetTy = pg.y;
     state.camera.targetTz = pg.z + 8;
     state.camera.targetPitch = 0.58;
-    state.camera.targetZoom = state.canvasWidth <= 760 ? 0.96 : 1.32;
+    state.camera.targetZoom = clampZoom(state.canvasWidth <= 760 ? 1.45 : 2.35);
   } else if (mode === "follow") {
     if (!state.selectedBeingId && state.universe?.beings?.length) {
       selectBeing(state.universe.beings[0].id, { speak: false });
     }
-    state.camera.targetZoom = state.canvasWidth <= 760 ? 1.08 : 1.42;
+    state.camera.targetZoom = clampZoom(Math.max(state.camera.targetZoom, state.canvasWidth <= 760 ? 1.8 : 2.4));
   }
+  updateZoomLabel();
 }
 
 function drawOutlinedText(text, x, y, fillStyle, font) {
@@ -898,6 +968,19 @@ function draw3DLandPlatform(node, t) {
       `400 ${Math.max(9, Math.round(10.5 * labelAnchor.scale))}px "Inter", system-ui, sans-serif`
     );
   }
+
+  state.hitTargets.push({
+    sx: centerProj.sx,
+    sy: centerProj.sy,
+    r: Math.max(28, rad * centerProj.scale * 0.9),
+    type: "zone",
+    wx: node.x,
+    wy: node.y,
+    wz: node.z,
+    zone: { ...zInfo, name: zInfo.name || node.label, label: node.label },
+    label: node.label,
+    story: zInfo.story || `${node.label} — ${zInfo.mood || "a breathing habitat"}`,
+  });
 }
 
 function draw3DPath(fromNode, toNode, t, index = 0) {
@@ -987,6 +1070,18 @@ function draw3DHome(home, coords, t) {
   ctx.fillStyle = "#ffdfa3";
   ctx.fill();
 
+  // Close-up warm hearth windows
+  if (s > 1.2) {
+    [-1, 1].forEach((side) => {
+      const winX = base.sx + side * w * 0.44 - 2.2 * s;
+      const winY = base.sy - h * 0.58;
+      ctx.beginPath();
+      ctx.roundRect(winX, winY, 4.4 * s, 4.4 * s, 1.2 * s);
+      ctx.fillStyle = "rgba(255, 223, 163, 0.88)";
+      ctx.fill();
+    });
+  }
+
   // Glowing domed roof
   ctx.beginPath();
   ctx.moveTo(base.sx - w * 0.95, base.sy - h + 1);
@@ -1004,7 +1099,7 @@ function draw3DHome(home, coords, t) {
   ctx.fillStyle = "rgba(255, 223, 163, 0.75)";
   ctx.fill();
 
-  if ((home.name || home.label) && state.canvasWidth > 760) {
+  if ((home.name || home.label) && (state.canvasWidth > 760 || s > 1.05)) {
     drawOutlinedText(
       home.label || home.name,
       base.sx,
@@ -1020,9 +1115,12 @@ function draw3DHome(home, coords, t) {
     sy: base.sy - h * 0.5,
     r: Math.max(18, 22 * s),
     type: "home",
+    wx: coords.x,
+    wy: coords.y,
+    wz: coords.z,
     home,
     label: home.label || home.name || "Cozy Home",
-    story: `${home.name || "Cozy Home"} — ${home.story || "A warm sanctuary hearth where beings dream and renew."} (Click to visit resident)`,
+    story: `${home.name || "Cozy Home"} — ${home.story || "A warm sanctuary hearth where beings dream and renew."} (Click to inspect)`,
   });
 }
 
@@ -1066,6 +1164,18 @@ function draw3DDoor(door, coords, t) {
   ctx.shadowBlur = 12 + flash * 14;
   ctx.stroke();
 
+  if (s > 1.2) {
+    // Illuminated runes along doorway arch in close-up
+    [-0.5, 0, 0.5].forEach((offset) => {
+      const rx = base.sx + Math.sin(offset * 1.4) * archW * 0.75;
+      const ry = base.sy - archH * 0.68 - Math.cos(offset * 1.4) * archW * 0.75;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 1.6 * s, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffdfa3";
+      ctx.fill();
+    });
+  }
+
   if (guarded) {
     // Soft protective lattice across guarded door
     ctx.beginPath();
@@ -1077,14 +1187,27 @@ function draw3DDoor(door, coords, t) {
   }
   ctx.restore();
 
+  if ((door.name || door.label) && (s > 1.05 || (state.hoveredHit?.type === "door" && state.hoveredHit?.door?.id === door.id))) {
+    drawOutlinedText(
+      door.name || door.label,
+      base.sx,
+      base.sy + 12 * s,
+      guarded ? "#fb8a70" : "#60d9f6",
+      `500 ${Math.max(9, Math.round(9.5 * s))}px "Inter", system-ui, sans-serif`
+    );
+  }
+
   state.hitTargets.push({
     sx: base.sx,
     sy: base.sy - archH * 0.5,
     r: Math.max(16, 18 * s),
     type: "door",
+    wx: coords.x,
+    wy: coords.y,
+    wz: coords.z,
     door,
     label: door.name || door.label || "Realm Doorway",
-    story: `${door.name || "Doorway"} (${guarded ? "Guarded" : "Open"}) — Click to toggle guardian seal`,
+    story: `${door.name || "Doorway"} (${guarded ? "Guarded" : "Open"}) — Click to inspect or toggle seal`,
   });
 }
 
@@ -1147,6 +1270,9 @@ function draw3DPlaygroundArena(pg, coords, t, compActive) {
     sy: base.sy,
     r: Math.max(24, rx * 0.9),
     type: "playground",
+    wx: coords.x,
+    wy: coords.y,
+    wz: coords.z,
     label: pg?.name || pg?.label || "Starlight Arena",
     story: pg?.story || "A vibrant cosmic stage where organisms test skills, collaborate, and earn honor.",
   });
@@ -1235,6 +1361,13 @@ function drawArticulatedBeing3D(anim, t) {
     ctx.moveTo(hipX, hipY);
     ctx.quadraticCurveTo(hipX + side * 2 * s, hipY + legLen * 0.5, footX, footY);
     ctx.stroke();
+
+    if (s > 1.2) {
+      ctx.beginPath();
+      ctx.ellipse(footX + side * 1.4 * s, footY, 2.5 * s, 1.4 * s, 0, 0, Math.PI * 2);
+      ctx.fillStyle = pal.primary;
+      ctx.fill();
+    }
   });
 
   // 2. HANDS / ARMS (gesturing, carrying golden spark orbs, or raising celebration ribbons)
@@ -1261,6 +1394,16 @@ function drawArticulatedBeing3D(anim, t) {
     ctx.arc(handX, handY, (carryingOrb ? 3.2 : 2.2 + handStr * 1.4) * s, 0, Math.PI * 2);
     ctx.fillStyle = carryingOrb ? "#ffdfa3" : pal.secondary;
     ctx.fill();
+
+    if (s > 1.2) {
+      // Subtle finger palm shimmer in close-up
+      [-0.5, 0.5].forEach((f) => {
+        ctx.beginPath();
+        ctx.arc(handX + side * 2 * s, handY + f * 2 * s, 0.9 * s, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+        ctx.fill();
+      });
+    }
   });
 
   // 3. TORSO & HEAD CORE
@@ -1334,6 +1477,18 @@ function drawArticulatedBeing3D(anim, t) {
       ctx.arc(ex, ey, eyeR, 0, Math.PI * 2);
       ctx.fillStyle = "#ffdfa3";
       ctx.fill();
+
+      if (s > 1.2) {
+        // Pupil & eyeshine in close-up
+        ctx.beginPath();
+        ctx.arc(ex + gazeX * 0.25, ey, eyeR * 0.45, 0, Math.PI * 2);
+        ctx.fillStyle = "#080c1c";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(ex - eyeR * 0.28, ey - eyeR * 0.28, eyeR * 0.24, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+      }
     }
   });
 
@@ -1346,6 +1501,12 @@ function drawArticulatedBeing3D(anim, t) {
     ctx.ellipse(sx, headY + 3.4 * s, 2.3 * s, 1.8 * s, 0, 0, Math.PI * 2);
     ctx.fillStyle = "#fb8a70";
     ctx.fill();
+    if (s > 1.2) {
+      ctx.beginPath();
+      ctx.arc(sx, headY + 3.4 * s, 4.5 * s, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 223, 163, 0.28)";
+      ctx.fill();
+    }
     // Speech ripple ring
     const spR = (8 + ((t * 18) % 14)) * s;
     ctx.beginPath();
@@ -1403,6 +1564,9 @@ function drawArticulatedBeing3D(anim, t) {
     r: Math.max(22, 26 * s),
     type: "being",
     id: being.id,
+    wx: anim.wx + wanderX,
+    wy: anim.wy + wanderY,
+    wz: anim.wz,
     label: being.name || being.id,
     story: `${being.name} — ${being.mood_phrase || "quietly present"}`,
     depth: proj.depth,
@@ -1541,13 +1705,37 @@ function renderFrame(nowMs) {
     const wz = zc.z + 18 + Math.sin(t * 2 + idx) * 4;
     const p = project3D(wx, wy, wz);
     const resolved = String(ent.state || "").toLowerCase() === "resolved";
+    const entId = ent.entity_id || ent.id || `ent-${idx}`;
+    const isEntHovered = state.hoveredHit?.type === "entity" && state.hoveredHit?.id === entId;
     renderQueue.push({
       depth: p.depth,
       draw: () => {
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, (resolved ? 2.6 : 4.2) * p.scale, 0, Math.PI * 2);
-        ctx.fillStyle = resolved ? "rgba(79, 227, 193, 0.48)" : "rgba(246, 196, 109, 0.85)";
+        ctx.arc(p.sx, p.sy, (resolved ? 2.8 : 4.5) * p.scale, 0, Math.PI * 2);
+        ctx.fillStyle = resolved ? "rgba(79, 227, 193, 0.55)" : "rgba(246, 196, 109, 0.9)";
         ctx.fill();
+        if (isEntHovered || p.scale > 1.8) {
+          drawOutlinedText(
+            ent.title || "Thought Spark",
+            p.sx,
+            p.sy - 8 * p.scale,
+            "#ffdfa3",
+            `500 ${Math.max(9, Math.round(9.5 * p.scale))}px "Inter", system-ui, sans-serif`
+          );
+        }
+        state.hitTargets.push({
+          sx: p.sx,
+          sy: p.sy,
+          r: Math.max(14, 14 * p.scale),
+          type: "entity",
+          id: entId,
+          wx,
+          wy,
+          wz,
+          entity: ent,
+          label: ent.title || "Thought Spark",
+          story: ent.story || ent.title || "A glowing spark drifting in the sanctuary.",
+        });
       },
     });
   });
@@ -1609,15 +1797,26 @@ function renderFrame(nowMs) {
 // ---------------------------------------------------------------------------
 // Canvas Pointer Orbit / Drag / Zoom & Hit Detection
 // ---------------------------------------------------------------------------
+const HIT_PRIORITY = {
+  being: 0,
+  entity: 1,
+  door: 2,
+  home: 3,
+  playground: 4,
+  zone: 5,
+};
+
 function findHitAt(clientX, clientY) {
   let best = null;
-  let bestScore = Infinity;
+  let bestRank = Infinity;
+  let bestDist = Infinity;
   for (const hit of state.hitTargets) {
     const d = Math.hypot(clientX - hit.sx, clientY - hit.sy);
     if (d <= hit.r) {
-      const priority = hit.type === "being" ? d * 0.6 : d + 8;
-      if (priority < bestScore) {
-        bestScore = priority;
+      const rank = HIT_PRIORITY[hit.type] ?? 9;
+      if (rank < bestRank || (rank === bestRank && d < bestDist)) {
+        bestRank = rank;
+        bestDist = d;
         best = hit;
       }
     }
@@ -1625,22 +1824,71 @@ function findHitAt(clientX, clientY) {
   return best;
 }
 
+canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
 canvas.addEventListener("pointerdown", (ev) => {
+  state.camera.activePointers.set(ev.pointerId, {
+    x: ev.clientX,
+    y: ev.clientY,
+    startX: ev.clientX,
+    startY: ev.clientY,
+    button: ev.button,
+  });
   state.camera.dragging = true;
   state.camera.dragMoved = false;
   state.camera.lastPointerX = ev.clientX;
   state.camera.lastPointerY = ev.clientY;
+  if (state.camera.activePointers.size === 2) {
+    const pts = [...state.camera.activePointers.values()];
+    state.camera.pinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    state.camera.pinchMid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+  }
 });
 
 window.addEventListener("pointermove", (ev) => {
-  if (state.camera.dragging) {
-    const dx = ev.clientX - state.camera.lastPointerX;
-    const dy = ev.clientY - state.camera.lastPointerY;
-    if (Math.hypot(dx, dy) > 3) state.camera.dragMoved = true;
-    state.camera.lastPointerX = ev.clientX;
-    state.camera.lastPointerY = ev.clientY;
-    state.camera.targetYaw -= dx * 0.0065;
-    state.camera.targetPitch = Math.max(0.28, Math.min(1.22, state.camera.targetPitch + dy * 0.0055));
+  const tracked = state.camera.activePointers.get(ev.pointerId);
+  if (tracked) {
+    const prevX = tracked.x;
+    const prevY = tracked.y;
+    tracked.x = ev.clientX;
+    tracked.y = ev.clientY;
+    if (Math.hypot(ev.clientX - tracked.startX, ev.clientY - tracked.startY) > 3) {
+      state.camera.dragMoved = true;
+    }
+
+    if (state.camera.activePointers.size >= 2) {
+      const pts = [...state.camera.activePointers.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+      if (state.camera.pinchDist && dist > 10) {
+        state.camera.targetZoom = clampZoom(state.camera.targetZoom * (dist / state.camera.pinchDist));
+        updateZoomLabel();
+      }
+      if (state.camera.pinchMid) {
+        panCameraByScreenDelta(mid.x - state.camera.pinchMid.x, mid.y - state.camera.pinchMid.y);
+      }
+      state.camera.pinchDist = dist;
+      state.camera.pinchMid = mid;
+      tooltipEl.classList.add("hidden");
+      return;
+    }
+
+    const dx = ev.clientX - prevX;
+    const dy = ev.clientY - prevY;
+    const wantsPan =
+      state.camera.dragMode === "pan" ||
+      tracked.button === 2 ||
+      tracked.button === 1 ||
+      (ev.buttons & 2) !== 0 ||
+      (ev.buttons & 4) !== 0 ||
+      ev.shiftKey;
+
+    if (wantsPan) {
+      panCameraByScreenDelta(dx, dy);
+    } else {
+      state.camera.targetYaw -= dx * 0.0065;
+      state.camera.targetPitch = Math.max(0.24, Math.min(1.26, state.camera.targetPitch + dy * 0.0055));
+    }
     tooltipEl.classList.add("hidden");
     return;
   }
@@ -1660,25 +1908,39 @@ window.addEventListener("pointermove", (ev) => {
     tooltipEl.style.top = `${Math.max(70, ev.clientY)}px`;
     tooltipEl.classList.remove("hidden");
   } else {
-    canvas.style.cursor = "grab";
+    canvas.style.cursor = state.camera.dragMode === "pan" ? "move" : "grab";
     tooltipEl.classList.add("hidden");
   }
 });
 
-window.addEventListener("pointerup", (ev) => {
+function handlePointerRelease(ev) {
+  const wasTracked = state.camera.activePointers.has(ev.pointerId);
+  state.camera.activePointers.delete(ev.pointerId);
+  if (state.camera.activePointers.size < 2) {
+    state.camera.pinchDist = null;
+    state.camera.pinchMid = null;
+  }
   const wasDrag = state.camera.dragMoved;
-  state.camera.dragging = false;
-  if (!wasDrag && ev.target === canvas) {
+  if (state.camera.activePointers.size === 0) {
+    state.camera.dragging = false;
+  }
+  if (wasTracked && !wasDrag && ev.target === canvas && ev.button !== 2) {
     const hit = findHitAt(ev.clientX, ev.clientY);
-    if (hit?.type === "being") {
-      selectBeing(hit.id, { speak: true });
-    } else if (hit?.type === "door" && hit.door) {
-      toggleDoor(hit.door);
-    } else if (hit?.type === "home" && hit.home) {
-      focusHomeResident(hit.home);
-    } else if (hit?.type === "playground") {
-      openPlaygroundPopover(competitionBannerEl);
+    if (hit) {
+      inspectHit(hit, { macro: false });
     }
+  }
+}
+
+window.addEventListener("pointerup", handlePointerRelease);
+window.addEventListener("pointercancel", handlePointerRelease);
+
+canvas.addEventListener("dblclick", (ev) => {
+  const hit = findHitAt(ev.clientX, ev.clientY);
+  if (hit) {
+    inspectHit(hit, { macro: true });
+  } else {
+    resetOverview();
   }
 });
 
@@ -1686,8 +1948,9 @@ canvas.addEventListener(
   "wheel",
   (ev) => {
     ev.preventDefault();
-    const delta = ev.deltaY > 0 ? -0.08 : 0.08;
-    state.camera.targetZoom = Math.max(0.5, Math.min(2.2, state.camera.targetZoom + delta));
+    const factor = Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.012 : 0.0022));
+    state.camera.targetZoom = clampZoom(state.camera.targetZoom * factor);
+    updateZoomLabel();
   },
   { passive: false }
 );
@@ -2241,16 +2504,183 @@ function renderPlaygroundPopover() {
   }
 }
 
-function openPlaygroundPopover(anchorEl = competitionBannerEl) {
-  const hidden = playgroundPopoverEl.classList.toggle("hidden");
-  competitionBannerEl.setAttribute("aria-expanded", String(!hidden));
-  if (!hidden) {
+function openPlaygroundPopover(anchorEl = competitionBannerEl, { forceOpen = false } = {}) {
+  const willOpen = forceOpen ? true : playgroundPopoverEl.classList.contains("hidden");
+  playgroundPopoverEl.classList.toggle("hidden", !willOpen);
+  competitionBannerEl.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) {
     voicePopoverEl.classList.add("hidden");
     voicePillBtn.setAttribute("aria-expanded", "false");
     vitalityPopoverEl.classList.add("hidden");
     vitalityPillBtn.setAttribute("aria-expanded", "false");
+    placePopoverEl.classList.add("hidden");
     renderPlaygroundPopover();
     positionPopoverInViewport(playgroundPopoverEl, anchorEl || competitionBannerEl);
+  }
+}
+
+function addPlaceMetaChip(text, toneClass = "") {
+  const chip = document.createElement("span");
+  chip.className = `honor-chip${toneClass ? ` ${toneClass}` : ""}`;
+  chip.textContent = text;
+  placeMetaEl.appendChild(chip);
+}
+
+function addPlaceActionBtn(label, cls, onClick) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = cls;
+  btn.textContent = label;
+  btn.addEventListener("click", onClick);
+  placeActionsEl.appendChild(btn);
+}
+
+function openPlaceInspector(hit) {
+  if (!hit) return;
+  tooltipEl.classList.add("hidden");
+  state.activePlace = hit;
+  voicePopoverEl.classList.add("hidden");
+  voicePillBtn.setAttribute("aria-expanded", "false");
+  vitalityPopoverEl.classList.add("hidden");
+  vitalityPillBtn.setAttribute("aria-expanded", "false");
+  playgroundPopoverEl.classList.add("hidden");
+  competitionBannerEl.setAttribute("aria-expanded", "false");
+
+  clearEl(placeMetaEl);
+  clearEl(placeChildrenEl);
+  clearEl(placeActionsEl);
+
+  const beings = state.universe?.beings || [];
+  const homes = state.universe?.world?.homes || [];
+  const doors = state.universe?.world?.doors || [];
+
+  if (hit.type === "door" && hit.door) {
+    const door = hit.door;
+    const guarded = String(door.state || "open").toLowerCase() === "guarded";
+    placeEyebrowEl.textContent = "Luminous Doorway";
+    placeTitleEl.textContent = door.name || "Realm Doorway";
+    placeStoryEl.textContent =
+      door.story ||
+      `Connects ${prettifyZone(door.zone_a || "hub")} and ${prettifyZone(door.zone_b || "frontier")}.`;
+    addPlaceMetaChip(`${prettifyZone(door.zone_a)} ↔ ${prettifyZone(door.zone_b)}`);
+    addPlaceMetaChip(guarded ? "Guarded Seal" : "Open Passage", guarded ? "is-coral" : "is-gold");
+    addPlaceMetaChip(`Crossings · ${door.crossings ?? 0}`);
+    if (door.last_crosser_name || door.last_crosser) {
+      addPlaceMetaChip(`Last traveler · ${door.last_crosser_name || door.last_crosser}`);
+    }
+    addPlaceActionBtn(guarded ? "Open Passage" : "Toggle Seal", "glow-btn small-glow", async () => {
+      await toggleDoor(door);
+      const refreshed = (state.universe?.world?.doors || []).find((d) => d.id === door.id) || door;
+      openPlaceInspector({ ...hit, door: refreshed });
+    });
+    addPlaceActionBtn("Zoom Closer (4.2x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 4.2));
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "home" && hit.home) {
+    const home = hit.home;
+    placeEyebrowEl.textContent = `${prettifyZone(home.zone)} Hearth`;
+    placeTitleEl.textContent = home.name || "Sanctuary Home";
+    placeStoryEl.textContent = home.story || "A cozy hearth where companions dream and restore vitality.";
+    if (home.warmth != null) addPlaceMetaChip(`Hearth Warmth · ${Math.round(Number(home.warmth) * 100)}%`, "is-gold");
+
+    const residents = Array.isArray(home.residents) && home.residents.length
+      ? beings.filter((b) => home.residents.includes(b.id))
+      : beings.filter((b) => b.home?.id === home.id || b.zone === home.zone);
+    addPlaceMetaChip(`${residents.length} ${residents.length === 1 ? "Resident" : "Residents"}`);
+    residents.forEach((b) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "place-chip-btn";
+      chip.textContent = `${b.name} (${b.mood_phrase || "resting"})`;
+      chip.addEventListener("click", () => selectBeing(b.id, { speak: true }));
+      placeChildrenEl.appendChild(chip);
+    });
+    addPlaceActionBtn("Zoom Closer (4.0x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 4.0));
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "zone" && hit.zone) {
+    const zone = hit.zone;
+    const zName = zone.name;
+    placeEyebrowEl.textContent = "Living Habitat";
+    placeTitleEl.textContent = zone.label || prettifyZone(zName);
+    placeStoryEl.textContent = zone.story || "A breathing sanctuary plateau sustained by flowing light.";
+    if (zone.energy_pct != null) addPlaceMetaChip(`Vitality · ${Math.round(Number(zone.energy_pct))}%`, "is-gold");
+    if (zone.calmness != null) addPlaceMetaChip(`Calmness · ${Math.round(Number(zone.calmness) * 100)}%`);
+    if (zone.mood) addPlaceMetaChip(zone.mood);
+
+    beings.filter((b) => b.zone === zName).forEach((b) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "place-chip-btn";
+      chip.textContent = b.name;
+      chip.addEventListener("click", () => selectBeing(b.id, { speak: true }));
+      placeChildrenEl.appendChild(chip);
+    });
+    homes.filter((h) => h.zone === zName).forEach((h) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "place-chip-btn";
+      chip.textContent = `Home: ${h.name}`;
+      chip.addEventListener("click", () => {
+        const c = resolvePlaceWorldCoords(h, zName, 0);
+        inspectHit({ type: "home", home: h, wx: c.x, wy: c.y, wz: c.z });
+      });
+      placeChildrenEl.appendChild(chip);
+    });
+    doors.filter((d) => d.zone_a === zName || d.zone_b === zName).forEach((d) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "place-chip-btn";
+      chip.textContent = `Door: ${d.name}`;
+      chip.addEventListener("click", () => {
+        const a = getZoneCenter(d.zone_a);
+        const b = getZoneCenter(d.zone_b);
+        inspectHit({ type: "door", door: d, wx: (a.x + b.x) * 0.5, wy: (a.y + b.y) * 0.5, wz: (a.z + b.z) * 0.5 + 4 });
+      });
+      placeChildrenEl.appendChild(chip);
+    });
+
+    addPlaceActionBtn("Send Spark Here", "glow-btn small-glow", () => {
+      sparkZoneEl.value = zName;
+      placePopoverEl.classList.add("hidden");
+      sparkInputEl.focus();
+    });
+    addPlaceActionBtn("Zoom Closer (3.2x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 3.2));
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "entity" && hit.entity) {
+    const ent = hit.entity;
+    placeEyebrowEl.textContent = `${prettifyZone(ent.zone)} · Thought Spark`;
+    placeTitleEl.textContent = ent.title || "Drifting Wonder";
+    placeStoryEl.textContent = ent.story || ent.body || "A luminous spark floating through the habitat.";
+    addPlaceMetaChip(`State · ${prettifyPhrase(ent.state || "open")}`, "is-gold");
+    if (ent.mood) addPlaceMetaChip(ent.mood);
+    (ent.labels || []).forEach((lb) => addPlaceMetaChip(lb));
+    addPlaceActionBtn("Zoom Closer (4.2x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 4.2));
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  }
+
+  placePopoverEl.classList.remove("hidden");
+  positionPopoverInViewport(placePopoverEl, competitionBannerEl);
+}
+
+function inspectHit(hit, { macro = false } = {}) {
+  if (!hit) return;
+  tooltipEl.classList.add("hidden");
+  if (hit.type === "being") {
+    selectBeing(hit.id, { speak: true, minZoom: macro ? 4.0 : 2.4 });
+  } else if (hit.type === "door" && hit.door) {
+    focusWorldPoint(hit.wx, hit.wy, hit.wz, macro ? 4.2 : 3.1);
+    openPlaceInspector(hit);
+  } else if (hit.type === "home" && hit.home) {
+    focusWorldPoint(hit.wx, hit.wy, hit.wz, macro ? 4.0 : 2.9);
+    openPlaceInspector(hit);
+  } else if (hit.type === "zone" && hit.zone) {
+    focusWorldPoint(hit.wx, hit.wy, hit.wz, macro ? 3.2 : 1.85);
+    openPlaceInspector(hit);
+  } else if (hit.type === "entity" && hit.entity) {
+    focusWorldPoint(hit.wx, hit.wy, hit.wz, macro ? 4.2 : 3.4);
+    openPlaceInspector(hit);
+  } else if (hit.type === "playground") {
+    focusWorldPoint(hit.wx, hit.wy, hit.wz, macro ? 3.6 : 2.35, "arena");
+    openPlaygroundPopover(competitionBannerEl, { forceOpen: true });
   }
 }
 
@@ -2342,9 +2772,11 @@ async function fetchBeingWorld(beingId) {
   }
 }
 
-async function selectBeing(beingId, { speak = false } = {}) {
+async function selectBeing(beingId, { speak = false, minZoom = 2.4 } = {}) {
   state.selectedBeingId = beingId;
   state.selectedBeingWorld = null;
+  tooltipEl.classList.add("hidden");
+  placePopoverEl?.classList.add("hidden");
   sanctuaryHudEl?.classList.add("drawer-open");
   playHarmonicChime("select");
 
@@ -2352,6 +2784,7 @@ async function selectBeing(beingId, { speak = false } = {}) {
   if (anim) {
     anim.speakTimer = 2.4;
     triggerRipple(anim.being.zone || "hub", "#f6c46d", 0.9);
+    focusWorldPoint(anim.wx, anim.wy, anim.wz + 8, minZoom, "follow");
   }
   renderBeingsStrip(state.universe?.beings || []);
   renderBeingDrawer();
@@ -2432,14 +2865,54 @@ async function refreshUniverse() {
 // ---------------------------------------------------------------------------
 // Interactive Controls & Event Listeners
 // ---------------------------------------------------------------------------
-camIsoBtn.addEventListener("click", () => setCameraMode("iso"));
+camIsoBtn.addEventListener("click", () => resetOverview());
 camArenaBtn.addEventListener("click", () => setCameraMode("arena"));
 camFollowBtn.addEventListener("click", () => setCameraMode("follow"));
+camDragModeBtn.addEventListener("click", () => {
+  state.camera.dragMode = state.camera.dragMode === "orbit" ? "pan" : "orbit";
+  camDragModeBtn.textContent = state.camera.dragMode === "orbit" ? "Orbit" : "Pan";
+  camDragModeBtn.classList.toggle("active", state.camera.dragMode === "pan");
+  canvas.style.cursor = state.camera.dragMode === "pan" ? "move" : "grab";
+});
+camZoomLevelBtn.addEventListener("click", () => resetOverview());
 camZoomInBtn.addEventListener("click", () => {
-  state.camera.targetZoom = Math.min(2.2, state.camera.targetZoom + 0.16);
+  state.camera.targetZoom = clampZoom(state.camera.targetZoom * 1.28);
+  updateZoomLabel();
 });
 camZoomOutBtn.addEventListener("click", () => {
-  state.camera.targetZoom = Math.max(0.5, state.camera.targetZoom - 0.16);
+  state.camera.targetZoom = clampZoom(state.camera.targetZoom / 1.28);
+  updateZoomLabel();
+});
+
+window.addEventListener("keydown", (ev) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (ev.key === "=" || ev.key === "+") {
+    state.camera.targetZoom = clampZoom(state.camera.targetZoom * 1.28);
+    updateZoomLabel();
+  } else if (ev.key === "-" || ev.key === "_") {
+    state.camera.targetZoom = clampZoom(state.camera.targetZoom / 1.28);
+    updateZoomLabel();
+  } else if (ev.key === "0") {
+    resetOverview();
+  } else if (ev.key === "Escape") {
+    voicePopoverEl.classList.add("hidden");
+    vitalityPopoverEl.classList.add("hidden");
+    playgroundPopoverEl.classList.add("hidden");
+    placePopoverEl.classList.add("hidden");
+    tapestryBackdropEl.classList.add("hidden");
+    voicePillBtn.setAttribute("aria-expanded", "false");
+    vitalityPillBtn.setAttribute("aria-expanded", "false");
+    competitionBannerEl.setAttribute("aria-expanded", "false");
+  } else if (ev.key === "ArrowUp" || ev.key === "w" || ev.key === "W") {
+    panCameraByScreenDelta(0, 48);
+  } else if (ev.key === "ArrowDown" || ev.key === "s" || ev.key === "S") {
+    panCameraByScreenDelta(0, -48);
+  } else if (ev.key === "ArrowLeft" || ev.key === "a" || ev.key === "A") {
+    panCameraByScreenDelta(48, 0);
+  } else if (ev.key === "ArrowRight" || ev.key === "d" || ev.key === "D") {
+    panCameraByScreenDelta(-48, 0);
+  }
 });
 
 voicePillBtn.addEventListener("click", () => {
@@ -2449,6 +2922,7 @@ voicePillBtn.addEventListener("click", () => {
     vitalityPopoverEl.classList.add("hidden");
     vitalityPillBtn.setAttribute("aria-expanded", "false");
     playgroundPopoverEl.classList.add("hidden");
+    placePopoverEl.classList.add("hidden");
     competitionBannerEl.setAttribute("aria-expanded", "false");
     populateVoices();
     positionPopoverInViewport(voicePopoverEl, voicePillBtn);
@@ -2504,6 +2978,7 @@ vitalityPillBtn.addEventListener("click", () => {
     voicePopoverEl.classList.add("hidden");
     voicePillBtn.setAttribute("aria-expanded", "false");
     playgroundPopoverEl.classList.add("hidden");
+    placePopoverEl.classList.add("hidden");
     competitionBannerEl.setAttribute("aria-expanded", "false");
     positionPopoverInViewport(vitalityPopoverEl, vitalityPillBtn);
   }
@@ -2517,6 +2992,24 @@ playgroundCloseBtn.addEventListener("click", () => {
 });
 
 podiumRunTrialBtn.addEventListener("click", () => triggerTrialPulse("Starlight Harmony Trial"));
+podiumCloseupBtn.addEventListener("click", () => {
+  const pg = resolvePlaygroundCoords();
+  focusWorldPoint(pg.x, pg.y, pg.z, 3.6, "arena");
+});
+podiumOverviewBtn.addEventListener("click", resetOverview);
+
+placeCloseBtn.addEventListener("click", () => {
+  placePopoverEl.classList.add("hidden");
+  state.activePlace = null;
+});
+
+beingCloseupBtn.addEventListener("click", () => {
+  const anim = state.beingsAnim.get(state.selectedBeingId);
+  if (anim) {
+    focusWorldPoint(anim.wx, anim.wy, anim.wz + 8, 4.0, "follow");
+  }
+});
+beingOverviewBtn.addEventListener("click", resetOverview);
 
 vitalityCloseBtn.addEventListener("click", () => {
   vitalityPopoverEl.classList.add("hidden");
@@ -2649,6 +3142,7 @@ if ("speechSynthesis" in window) {
   window.speechSynthesis.onvoiceschanged = populateVoices;
 }
 syncVoiceUI();
+updateZoomLabel();
 refreshUniverse();
 setInterval(refreshUniverse, POLL_INTERVAL_MS);
 requestAnimationFrame(renderFrame);

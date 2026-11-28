@@ -353,7 +353,8 @@ body {
 }
 
 .cam-btn,
-.cam-zoom-btn {
+.cam-zoom-btn,
+.cam-zoom-level {
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -363,6 +364,7 @@ body {
   padding: 6px 11px;
   border-radius: var(--radius-pill);
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.2s ease, color 0.2s ease;
 }
 
@@ -371,8 +373,16 @@ body {
   font-size: 0.92rem;
 }
 
+.cam-zoom-level {
+  padding: 5px 9px;
+  font-size: 0.74rem;
+  color: var(--soul-gold);
+  background: rgba(246, 196, 109, 0.08);
+}
+
 .cam-btn:hover,
-.cam-zoom-btn:hover {
+.cam-zoom-btn:hover,
+.cam-zoom-level:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
 }
@@ -387,6 +397,14 @@ body {
   height: 16px;
   background: rgba(255, 255, 255, 0.12);
   margin: 0 2px;
+}
+
+.cam-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .competition-banner {
@@ -414,10 +432,11 @@ body {
   box-shadow: 0 0 28px rgba(246, 196, 109, 0.28), var(--shadow-cosmic);
 }
 
-/* Fixed Viewport-Clamped Popovers (Voice, Vitality & Playground Podium) */
+/* Fixed Viewport-Clamped Popovers (Voice, Vitality, Playground Podium & World Inspector) */
 .voice-popover,
 .vitality-popover,
-.playground-popover {
+.playground-popover,
+.place-popover {
   position: fixed;
   top: 84px;
   right: 22px;
@@ -438,17 +457,58 @@ body {
   width: min(360px, calc(100vw - 24px));
 }
 
-.playground-popover {
+.playground-popover,
+.place-popover {
   width: min(390px, calc(100vw - 24px));
   border-color: var(--glass-border-warm);
+  background: rgba(8, 12, 28, 0.94);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
 }
 
-.podium-actions-row {
+.podium-actions-row,
+.place-actions-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 14px;
+}
+
+.place-actions-row {
+  margin-top: 14px;
+  margin-bottom: 2px;
+}
+
+.small-ghost {
+  flex: 0 0 auto;
+  padding: 7px 12px;
+  font-size: 0.77rem;
+}
+
+.place-children {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.place-chip-btn {
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(96, 217, 246, 0.3);
+  background: rgba(96, 217, 246, 0.09);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.77rem;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.place-chip-btn:hover {
+  background: rgba(96, 217, 246, 0.18);
+  border-color: rgba(246, 196, 109, 0.45);
 }
 
 .podium-list,
@@ -1572,18 +1632,30 @@ body {
 
   .camera-controls {
     width: 100%;
-    justify-content: space-between;
+    justify-content: center;
+    gap: 2px;
     padding: 4px 6px;
   }
 
   .cam-btn {
-    font-size: 0.72rem;
-    padding: 5px 8px;
+    font-size: 0.68rem;
+    padding: 4px 6px;
+  }
+
+  .cam-zoom-btn {
+    padding: 3px 7px;
+    font-size: 0.82rem;
+  }
+
+  .cam-zoom-level {
+    padding: 3px 6px;
+    font-size: 0.68rem;
   }
 
   .voice-popover,
   .vitality-popover,
-  .playground-popover {
+  .playground-popover,
+  .place-popover {
     left: 12px !important;
     right: 12px !important;
     width: auto !important;
