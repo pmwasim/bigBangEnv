@@ -362,3 +362,58 @@ def test_observatory_parallel_incus_poller_cache(monkeypatch, tmp_path: Path):
     assert len(uni["beings"]) == 4
     assert calls["list"] == 1 and calls["exec"] == 4
     assert elapsed_ms < 250.0
+
+
+def test_observatory_static_gltf_and_vendor_mime_types(tmp_path: Path):
+    web_dir = tmp_path / "web"
+    (web_dir / "assets").mkdir(parents=True)
+    (web_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+    (web_dir / "mod.mjs").write_text("export const x = 1;", encoding="utf-8")
+    (web_dir / "assets" / "island.glb").write_bytes(b"glTF\x02\x00\x00\x00")
+    (web_dir / "assets" / "scene.gltf").write_text('{"asset":{"version":"2.0"}}', encoding="utf-8")
+
+    backend = ObservatoryBackend(demo=True)
+    srv = make_observatory_server(backend, host="127.0.0.1", port=0, web_dir=web_dir)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        code, ctype, _ = _http_text(f"{base}/mod.mjs")
+        assert code == 200 and ctype.startswith("application/javascript")
+
+        with urllib.request.urlopen(f"{base}/assets/island.glb", timeout=3.0) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Type", "") == "model/gltf-binary"
+            assert resp.read().startswith(b"glTF")
+
+        code, ctype, _ = _http_text(f"{base}/assets/scene.gltf")
+        assert code == 200 and ctype.startswith("model/gltf+json")
+    finally:
+        backend.stop()
+        srv.shutdown()
+        srv.server_close()
+
+    # Also verify real staged Three.js ESM vendor module serves cleanly from WEB_DIR
+    live_backend = ObservatoryBackend(demo=True)
+    live_srv = make_observatory_server(live_backend, host="127.0.0.1", port=0)
+    live_port = live_srv.server_address[1]
+    live_th = threading.Thread(target=live_srv.serve_forever, daemon=True)
+    live_th.start()
+    try:
+        code, ctype, body = _http_text(f"http://127.0.0.1:{live_port}/vendor/three/three.module.js")
+        assert code == 200
+        assert ctype.startswith("application/javascript")
+        assert len(body) > 100
+
+        real_assets = sorted((Path(__file__).resolve().parent.parent / "src" / "bigbang" / "web" / "assets").glob("*.glb"))
+        assert len(real_assets) >= 6
+        for asset in real_assets:
+            with urllib.request.urlopen(f"http://127.0.0.1:{live_port}/assets/{asset.name}", timeout=3.0) as resp:
+                assert resp.status == 200
+                assert resp.headers.get("Content-Type", "") == "model/gltf-binary"
+                assert resp.read().startswith(b"glTF")
+    finally:
+        live_backend.stop()
+        live_srv.shutdown()
+        live_srv.server_close()
