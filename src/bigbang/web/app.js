@@ -1,63 +1,70 @@
-// The Living Cosmos — Pure ES Module 3D Embodied World, Voice & Chimes
+// The Living Cosmos — Three.js WebGL 3D Embodied Sanctuary, Blender GLB Assets, Voice & Chimes
+
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 
 const POLL_INTERVAL_MS = 3200;
 const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 6.0;
+const BASE_ZOOM_DIST = 570;
 const RING_RADIUS_LARGE = 32;
 const RING_RADIUS_SMALL_OUTER = 26;
 const RING_RADIUS_SMALL_INNER = 19;
 
+// Three.js Y-up layout: (x, y_up, z_depth)
 const ZONE_3D = {
   hub: {
     label: "The Central Hearth",
     x: 0,
-    y: -30,
-    z: 24,
+    y: 22,
+    z: -30,
     radius: 96,
     hue: "#4fe3c1",
-    edgeHue: "#1f9c88",
-    glow: "rgba(79, 227, 193, 0.28)",
   },
   "alpha-sector": {
     label: "Alpha Sanctuary",
-    x: -345,
-    y: -155,
-    z: 12,
+    x: -335,
+    y: 10,
+    z: -155,
     radius: 92,
     hue: "#60d9f6",
-    edgeHue: "#257da3",
-    glow: "rgba(96, 217, 246, 0.26)",
   },
   "beta-sector": {
     label: "Beta Frontier",
-    x: 345,
-    y: -155,
-    z: 14,
+    x: 335,
+    y: 12,
+    z: -155,
     radius: 92,
     hue: "#f6c46d",
-    edgeHue: "#a87729",
-    glow: "rgba(246, 196, 109, 0.24)",
   },
   playground: {
     label: "Starlight Playground",
     x: 0,
-    y: 185,
-    z: 18,
+    y: 16,
+    z: 185,
     radius: 90,
     hue: "#ffdfa3",
-    edgeHue: "#9f7aea",
-    glow: "rgba(255, 223, 163, 0.25)",
   },
   frontier: {
     label: "Far Horizon",
     x: 0,
-    y: 405,
-    z: 34,
+    y: 30,
+    z: 395,
     radius: 88,
     hue: "#a78bfa",
-    edgeHue: "#6447b5",
-    glow: "rgba(167, 139, 250, 0.26)",
   },
+};
+
+const HIT_PRIORITY = {
+  being: 0,
+  entity: 1,
+  door: 2,
+  home: 3,
+  playground: 4,
+  zone: 5,
 };
 
 const DEFAULT_CHAPTERS = [
@@ -112,9 +119,9 @@ const DEFAULT_CHAPTERS = [
   },
   {
     title: "Soul, Character & Embodied Life",
-    era: "Era VIII · Eyes, Ears, Hands & Soul",
+    era: "Era VIII · Sculpted 3D Sanctuary",
     status: "Awakened",
-    summary: "Each being walks with eyes, ears, tongue, hands, legs, an immutable calling, and honor earned in community.",
+    summary: "Sculpted 3D beings walk with eyes, ears, tongue, hands, legs, an immutable calling, and honor earned in community.",
     essence: "Embodied life shaped by kindness, curiosity, and truth.",
   },
 ];
@@ -134,48 +141,41 @@ const state = {
   selectedVoiceURI: "",
   voices: [],
   audioCtx: null,
-  beingsAnim: new Map(),
+  zoneNodes: new Map(),
+  doorFlashes: new Map(),
+  activePlace: null,
+  assets: {},
+  assetsReady: false,
+  // Three.js scene registries
+  zoneObjects: new Map(),
+  homeObjects: new Map(),
+  doorObjects: new Map(),
+  playgroundObjects: new Map(),
+  entityObjects: new Map(),
+  beingObjects: new Map(),
+  pathObjects: new Map(),
+  pathMotes: [],
   ripples: [],
   filaments: [],
   fxBursts: [],
-  stars: [],
-  zoneNodes: new Map(),
-  doorFlashes: new Map(),
-  hitTargets: [],
-  canvasWidth: 0,
-  canvasHeight: 0,
-  dpr: 1,
+  labelPool: new Map(),
   camera: {
     mode: "iso", // "iso" | "arena" | "follow" | "inspect"
     dragMode: "orbit", // "orbit" | "pan"
-    yaw: -0.34,
-    pitch: 0.72,
-    zoom: 0.92,
-    tx: 0,
-    ty: 75,
-    tz: 18,
-    targetTx: 0,
-    targetTy: 75,
-    targetTz: 18,
-    targetYaw: -0.34,
-    targetPitch: 0.72,
+    targetLook: new THREE.Vector3(0, 18, 80),
+    targetPos: new THREE.Vector3(210, 420, 520),
     targetZoom: 0.92,
-    dragging: false,
-    dragMoved: false,
-    lastPointerX: 0,
-    lastPointerY: 0,
-    activePointers: new Map(),
-    pinchDist: null,
-    pinchMid: null,
+    goalDist: BASE_ZOOM_DIST / 0.92,
+    lerping: false,
+    pointerDownPos: null,
   },
-  activePlace: null,
 };
 
 // DOM references
 const sanctuaryHudEl = document.querySelector(".sanctuary-hud");
 const nebulaEl = document.querySelector(".cosmos-nebula");
 const canvas = document.getElementById("biosphere-canvas");
-const ctx = canvas.getContext("2d");
+const labelsLayerEl = document.getElementById("world-labels");
 const tooltipEl = document.getElementById("canvas-tooltip");
 const worldBreathEl = document.getElementById("world-breath");
 const narrativeHeadlineEl = document.getElementById("narrative-headline");
@@ -378,8 +378,8 @@ function positionPopoverInViewport(popoverEl, anchorEl) {
 
   popoverEl.style.right = "auto";
   const popRect = popoverEl.getBoundingClientRect();
-  const popW = Math.min(popRect.width || 320, vw - margin * 2);
-  const popH = Math.min(popRect.height || 320, vh - margin * 2);
+  const popW = Math.min(popRect.width || 340, vw - margin * 2);
+  const popH = Math.min(popRect.height || 340, vh - margin * 2);
 
   let left = anchorRect.right - popW;
   left = Math.max(margin, Math.min(left, vw - popW - margin));
@@ -461,7 +461,7 @@ function populateVoices() {
     });
     if (previous) voiceSelectEl.value = previous;
   } catch {
-    // Safe fallback in headless environments
+    // Safe fallback
   }
 }
 
@@ -508,304 +508,188 @@ function syncVoiceUI() {
 }
 
 // ---------------------------------------------------------------------------
-// 3D Camera Projection & Spatial World Geometry
+// Three.js WebGL Engine, Lighting, RoomEnvironment IBL & GLTF Loader
 // ---------------------------------------------------------------------------
-function initStars() {
-  state.stars = Array.from({ length: 95 }, () => ({
-    x: Math.random(),
-    y: Math.random(),
-    r: 0.5 + Math.random() * 1.5,
-    phase: Math.random() * Math.PI * 2,
-    speed: 0.4 + Math.random() * 0.9,
-  }));
-}
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  alpha: true,
+  powerPreference: "high-performance",
+});
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
-function resizeCanvas() {
-  state.dpr = Math.min(window.devicePixelRatio || 1, 2);
-  state.canvasWidth = window.innerWidth;
-  state.canvasHeight = window.innerHeight;
-  canvas.width = Math.floor(state.canvasWidth * state.dpr);
-  canvas.height = Math.floor(state.canvasHeight * state.dpr);
-  ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+const scene = new THREE.Scene();
+const pmremGen = new THREE.PMREMGenerator(renderer);
+const envTex = pmremGen.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = envTex;
+scene.environmentIntensity = 0.55;
+pmremGen.dispose();
 
-  if (state.canvasWidth <= 760 && state.camera.mode === "iso") {
-    state.camera.targetZoom = 0.76;
-    state.camera.zoom = 0.76;
-    updateZoomLabel();
+const camera = new THREE.PerspectiveCamera(44, window.innerWidth / Math.max(1, window.innerHeight), 2, 4200);
+const isPhoneViewport = () => window.innerWidth <= 760;
+camera.position.set(220, 430, isPhoneViewport() ? 660 : 540);
+
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 28;
+controls.maxDistance = 1650;
+controls.maxPolarAngle = Math.PI * 0.485;
+controls.minPolarAngle = 0.14;
+controls.target.set(0, 18, 80);
+controls.touches = {
+  ONE: THREE.TOUCH.ROTATE,
+  TWO: THREE.TOUCH.DOLLY_PAN,
+};
+controls.update();
+
+controls.addEventListener("start", () => {
+  state.camera.lerping = false;
+  if (state.camera.mode === "follow") {
+    state.camera.mode = "inspect";
+    [camIsoBtn, camArenaBtn, camFollowBtn].forEach((b) => b.classList.remove("active"));
   }
+});
 
-  positionPopoverInViewport(voicePopoverEl, voicePillBtn);
-  positionPopoverInViewport(vitalityPopoverEl, vitalityPillBtn);
-  positionPopoverInViewport(playgroundPopoverEl, competitionBannerEl);
-  positionPopoverInViewport(placePopoverEl, competitionBannerEl);
-}
+// Cosmic Lighting
+const hemiLight = new THREE.HemisphereLight(0x8db8ff, 0x101830, 0.95);
+scene.add(hemiLight);
 
-function project3D(wx, wy, wz) {
-  const cam = state.camera;
-  const rx = wx - cam.tx;
-  const ry = wy - cam.ty;
-  const rz = wz - cam.tz;
+const sunLight = new THREE.DirectionalLight(0xffe8c2, 1.85);
+sunLight.position.set(280, 480, 220);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.near = 40;
+sunLight.shadow.camera.far = 1400;
+const dShadow = 560;
+sunLight.shadow.camera.left = -dShadow;
+sunLight.shadow.camera.right = dShadow;
+sunLight.shadow.camera.top = dShadow;
+sunLight.shadow.camera.bottom = -dShadow;
+sunLight.shadow.bias = -0.0005;
+scene.add(sunLight);
 
-  const cy = Math.cos(cam.yaw);
-  const sy = Math.sin(cam.yaw);
-  const x1 = rx * cy - ry * sy;
-  const y1 = rx * sy + ry * cy;
+const rimLight = new THREE.DirectionalLight(0x60d9f6, 0.85);
+rimLight.position.set(-340, 220, -320);
+scene.add(rimLight);
 
-  const cp = Math.cos(cam.pitch);
-  const sp = Math.sin(cam.pitch);
-  const y2 = y1 * cp - rz * sp;
-  const z2 = y1 * sp + rz * cp;
+// Scene Layers
+const worldGroup = new THREE.Group();
+const pathsGroup = new THREE.Group();
+const fxGroup = new THREE.Group();
+const pickableRoots = [];
+scene.add(worldGroup, pathsGroup, fxGroup);
 
-  const focal = 1100;
-  const depth = Math.max(-520, z2);
-  const persp = focal / (focal + 540 - depth);
-  const isPhone = state.canvasWidth <= 760;
-  const baseScale = isPhone ? (state.canvasWidth / 560) : (Math.min(state.canvasWidth, state.canvasHeight) / 840);
-  const scale = persp * cam.zoom * baseScale;
+// Particle Starfield
+function buildStarfield() {
+  const count = 900;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const c1 = new THREE.Color(0xdbeafe);
+  const c2 = new THREE.Color(0xffdfa3);
+  const c3 = new THREE.Color(0xa78bfa);
 
-  const drawerShift = state.selectedBeingId && state.canvasWidth > 980 ? -185 : 0;
-  const cx = state.canvasWidth * 0.5 + drawerShift;
-  const cyScreen = state.canvasHeight * (isPhone ? 0.45 : 0.43);
-
-  return {
-    sx: cx + x1 * scale,
-    sy: cyScreen + y2 * scale * 0.86 - rz * scale * 0.42,
-    depth,
-    scale,
-  };
-}
-
-function worldCoordsForZone(zone, idx = 0) {
-  const preset = ZONE_3D[zone?.name];
-  if (preset) {
-    return {
-      x: preset.x,
-      y: preset.y,
-      z: preset.z,
-      radius: preset.radius,
-      rawX: Number(zone?.x ?? preset.x),
-      rawY: Number(zone?.y ?? preset.y),
-      rawZ: Number(zone?.z ?? preset.z),
-    };
+  for (let i = 0; i < count; i += 1) {
+    const r = 1050 + Math.random() * 1150;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    positions[i * 3 + 1] = r * Math.cos(phi);
+    positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    const tint = i % 7 === 0 ? c2 : i % 5 === 0 ? c3 : c1;
+    colors[i * 3] = tint.r;
+    colors[i * 3 + 1] = tint.g;
+    colors[i * 3 + 2] = tint.b;
   }
-  if (zone && zone.x != null && zone.y != null) {
-    return {
-      x: Number(zone.x) * 1.55,
-      y: Number(zone.y) * 1.65,
-      z: Number(zone.z ?? 10) * 1.6,
-      radius: Number(zone.radius ?? 130) * 0.68,
-      rawX: Number(zone.x),
-      rawY: Number(zone.y),
-      rawZ: Number(zone.z ?? 10),
-    };
-  }
-  return [
-    { x: 0, y: -30, z: 24, radius: 96, rawX: 0, rawY: 0, rawZ: 14 },
-    { x: -345, y: -155, z: 12, radius: 92, rawX: -245, rawY: -110, rawZ: 6 },
-    { x: 345, y: -155, z: 14, radius: 92, rawX: 245, rawY: -110, rawZ: 6 },
-    { x: 0, y: 185, z: 18, radius: 90, rawX: 0, rawY: 110, rawZ: 10 },
-    { x: 0, y: 405, z: 34, radius: 88, rawX: 0, rawY: 255, rawZ: 22 },
-  ][idx % 5];
-}
-
-function syncZoneNodes() {
-  const zones = state.universe?.world?.zones || [];
-  state.zoneNodes.clear();
-  zones.forEach((zone, idx) => {
-    const preset = ZONE_3D[zone.name] || {};
-    const coords = worldCoordsForZone(zone, idx);
-    state.zoneNodes.set(zone.name, {
-      ...coords,
-      hue: preset.hue || "#4fe3c1",
-      edgeHue: preset.edgeHue || "#1e7c6d",
-      glow: preset.glow || "rgba(79, 227, 193, 0.24)",
-      label: zone.label || prettifyZone(zone.name),
-      zone,
-    });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  const mat = new THREE.PointsMaterial({
+    size: 3.4,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.85,
+    sizeAttenuation: true,
   });
+  const stars = new THREE.Points(geo, mat);
+  scene.add(stars);
+  return stars;
 }
+const starfield = buildStarfield();
 
-function getZoneCenter(zoneName) {
-  return state.zoneNodes.get(zoneName) || state.zoneNodes.get("hub") || { x: 0, y: 0, z: 10, radius: 95 };
-}
+const raycaster = new THREE.Raycaster();
+const pointerNdc = new THREE.Vector2();
 
-function resolvePlaceWorldCoords(place, fallbackZone = "hub", offsetIdx = 0) {
-  const zc = getZoneCenter(place?.zone || fallbackZone);
-  if (place && place.x != null && place.y != null && zc.rawX != null) {
-    const dx = Math.max(-zc.radius * 0.55, Math.min(zc.radius * 0.55, Number(place.x) - zc.rawX));
-    const dy = Math.max(-zc.radius * 0.55, Math.min(zc.radius * 0.55, Number(place.y) - zc.rawY));
-    return {
-      x: zc.x + dx,
-      y: zc.y + dy,
-      z: zc.z,
-    };
-  }
-  const angle = offsetIdx * 1.65 + 0.5;
-  return {
-    x: zc.x + Math.cos(angle) * (zc.radius * 0.48),
-    y: zc.y + Math.sin(angle) * (zc.radius * 0.44),
-    z: zc.z,
-  };
-}
-
-function resolvePlaygroundCoords() {
-  const pgs = state.universe?.world?.playgrounds || [];
-  if (pgs.length) {
-    return resolvePlaceWorldCoords(pgs[0], pgs[0].zone || "playground", 0);
-  }
-  const f = getZoneCenter("playground");
-  return { x: f.x, y: f.y, z: f.z + 2 };
-}
-
-function syncBeingsAnimationState(beings) {
-  const seenIds = new Set();
-  const zoneBuckets = new Map();
-  beings.forEach((b) => {
-    const z = b.zone || "hub";
-    if (!zoneBuckets.has(z)) zoneBuckets.set(z, []);
-    zoneBuckets.get(z).push(b);
-  });
-
-  beings.forEach((being) => {
-    seenIds.add(being.id);
-    const zc = getZoneCenter(being.zone);
-    const siblings = zoneBuckets.get(being.zone || "hub") || [being];
-    const indexInZone = siblings.indexOf(being);
-    const count = siblings.length;
-    const walkState = String(being.location?.walk_state || "");
-
-    let tx;
-    let ty;
-    let tz;
-    if (walkState === "crossing_door" && being.location?.x != null && zc.rawX != null) {
-      const dx = Number(being.location.x) - zc.rawX;
-      const dy = Number(being.location.y) - zc.rawY;
-      tx = zc.x + dx * 1.35;
-      ty = zc.y + dy * 1.35;
-      tz = zc.z + 4;
-    } else if (count === 1) {
-      tx = zc.x + zc.radius * 0.24;
-      ty = zc.y + zc.radius * 0.22;
-      tz = zc.z + 2;
-    } else {
-      // Spread siblings cleanly across the island terrace so no bodies or labels stack
-      const angleOffset = (indexInZone / count) * Math.PI * 2 + 0.35;
-      const orbitDist = Math.min(zc.radius * 0.68, Math.max(46, count * 14));
-      tx = zc.x + Math.cos(angleOffset) * orbitDist;
-      ty = zc.y + Math.sin(angleOffset) * (orbitDist * 0.86);
-      tz = zc.z + (walkState === "competing_playground" ? 6 : 2);
-    }
-
-    const existing = state.beingsAnim.get(being.id);
-    if (!existing) {
-      state.beingsAnim.set(being.id, {
-        wx: tx,
-        wy: ty,
-        wz: tz,
-        targetX: tx,
-        targetY: ty,
-        targetZ: tz,
-        phase: Math.random() * Math.PI * 2,
-        blinkTimer: 1.5 + Math.random() * 3.5,
-        rewardTimer: 0,
-        punishTimer: 0,
-        speakTimer: 0,
-        prevRewards: Number(being.rewards ?? 0),
-        prevPunishments: Number(being.punishments ?? 0),
-        being,
-      });
-    } else {
-      if (existing.being.zone !== being.zone) {
-        triggerFilament(existing.being.zone, being.zone, "#60d9f6");
-        triggerRipple(being.zone, "#f6c46d", 1.0);
-        state.doorFlashes.set(`${existing.being.zone}:${being.zone}`, 1.0);
-      }
-      const rNow = Number(being.rewards ?? 0);
-      const pNow = Number(being.punishments ?? 0);
-      if (rNow > existing.prevRewards) {
-        existing.rewardTimer = 3.2;
-        state.fxBursts.push({ wx: tx, wy: ty, wz: tz + 28, kind: "reward", life: 1.0 });
-        playHarmonicChime("reward");
-      }
-      if (pNow > existing.prevPunishments) {
-        existing.punishTimer = 2.8;
-        state.fxBursts.push({ wx: tx, wy: ty, wz: tz + 24, kind: "punish", life: 1.0 });
-      }
-      existing.prevRewards = rNow;
-      existing.prevPunishments = pNow;
-      existing.targetX = tx;
-      existing.targetY = ty;
-      existing.targetZ = tz;
-      existing.being = being;
-    }
-  });
-
-  for (const key of state.beingsAnim.keys()) {
-    if (!seenIds.has(key)) state.beingsAnim.delete(key);
-  }
-}
-
-function triggerRipple(zoneName, color = "#4fe3c1", strength = 1.0) {
-  const zc = getZoneCenter(zoneName);
-  state.ripples.push({
-    wx: zc.x,
-    wy: zc.y,
-    wz: zc.z,
-    r: zc.radius * 0.25,
-    maxR: zc.radius * (1.55 + strength * 0.55),
-    alpha: 0.85,
-    color,
-  });
-}
-
-function triggerFilament(fromZone, toZone, color = "#f6c46d") {
-  const a = getZoneCenter(fromZone);
-  const b = getZoneCenter(toZone);
-  if (a === b) return;
-  state.filaments.push({
-    x1: a.x,
-    y1: a.y,
-    z1: a.z + 18,
-    x2: b.x,
-    y2: b.y,
-    z2: b.z + 18,
-    progress: 0,
-    color,
-  });
-}
-
-function clampZoom(z) {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+function currentZoomFactor() {
+  if (state.camera.lerping) return state.camera.targetZoom;
+  const dist = camera.position.distanceTo(controls.target);
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, BASE_ZOOM_DIST / Math.max(28, dist)));
 }
 
 function updateZoomLabel() {
   if (!camZoomLevelBtn) return;
-  const pct = Math.round((state.camera.targetZoom || 1) * 100);
+  const factor = state.camera.lerping ? state.camera.targetZoom : currentZoomFactor();
+  const pct = Math.round(factor * 100);
   camZoomLevelBtn.textContent = `${pct}%`;
 }
 
-function panCameraByScreenDelta(dx, dy) {
-  const cam = state.camera;
-  const isPhone = state.canvasWidth <= 760;
-  const baseScale = isPhone ? (state.canvasWidth / 560) : (Math.min(state.canvasWidth, state.canvasHeight) / 840);
-  const worldPerPx = 1 / Math.max(0.2, cam.zoom * baseScale);
-  const cosY = Math.cos(cam.yaw);
-  const sinY = Math.sin(cam.yaw);
-  const panSpeed = worldPerPx * 0.95;
-  const gx = -dx * panSpeed;
-  const gy = (-dy * panSpeed) / Math.max(0.35, Math.cos(cam.pitch));
-  cam.targetTx = Math.max(-750, Math.min(750, cam.targetTx + gx * cosY + gy * sinY));
-  cam.targetTy = Math.max(-650, Math.min(850, cam.targetTy - gx * sinY + gy * cosY));
-  if (cam.mode === "follow") setCameraMode("inspect");
+function setZoomFactor(factor) {
+  const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, factor));
+  const goalDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, BASE_ZOOM_DIST / clamped));
+  state.camera.targetZoom = clamped;
+  state.camera.goalDist = goalDist;
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.35, 0.72, 0.85);
+  dir.normalize();
+  state.camera.targetLook.copy(controls.target);
+  state.camera.targetPos.copy(controls.target).addScaledVector(dir, goalDist);
+  state.camera.lerping = true;
+  updateZoomLabel();
 }
 
-function focusWorldPoint(wx, wy, wz = 12, minZoom = 2.4, mode = "inspect") {
-  const cam = state.camera;
-  cam.targetTx = Number(wx ?? 0);
-  cam.targetTy = Number(wy ?? 0);
-  cam.targetTz = Number(wz ?? 12);
-  cam.targetZoom = clampZoom(Math.max(cam.targetZoom, minZoom));
-  cam.mode = mode;
+function panCameraByScreenDelta(dx, dy) {
+  const dist = camera.position.distanceTo(controls.target);
+  const panScale = dist * 0.0014;
+  const forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  forward.y = 0;
+  if (forward.lengthSq() < 1e-5) forward.set(0, 0, -1);
+  forward.normalize();
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+  const offset = new THREE.Vector3()
+    .addScaledVector(right, -dx * panScale)
+    .addScaledVector(forward, dy * panScale);
+  controls.target.add(offset);
+  camera.position.add(offset);
+  state.camera.lerping = false;
+  if (state.camera.mode === "follow") {
+    state.camera.mode = "inspect";
+    [camIsoBtn, camArenaBtn, camFollowBtn].forEach((b) => b.classList.remove("active"));
+  }
+}
+
+function focusWorldPoint(wx, wy, wz, minZoom = 2.4, mode = "inspect") {
+  const newTarget = new THREE.Vector3(Number(wx ?? 0), Number(wy ?? 12), Number(wz ?? 0));
+  const curZoom = currentZoomFactor();
+  const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.max(curZoom, minZoom)));
+  const desiredDist = Math.max(controls.minDistance, BASE_ZOOM_DIST / nextZoom);
+
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-4) dir.set(0.32, 0.72, 0.82);
+  dir.normalize();
+
+  state.camera.mode = mode;
+  state.camera.targetLook.copy(newTarget);
+  state.camera.targetPos.copy(newTarget).addScaledVector(dir, desiredDist);
+  state.camera.targetZoom = nextZoom;
+  state.camera.goalDist = desiredDist;
+  state.camera.lerping = true;
+
   [camIsoBtn, camArenaBtn, camFollowBtn].forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.cam === mode);
   });
@@ -825,1081 +709,1114 @@ function setCameraMode(mode) {
   });
 
   if (mode === "iso") {
-    state.camera.targetTx = 0;
-    state.camera.targetTy = 75;
-    state.camera.targetTz = 18;
-    state.camera.targetYaw = -0.34;
-    state.camera.targetPitch = 0.72;
-    state.camera.targetZoom = state.canvasWidth <= 760 ? 0.76 : 0.92;
+    const zoomFactor = isPhoneViewport() ? 0.76 : 0.92;
+    const dist = BASE_ZOOM_DIST / zoomFactor;
+    const look = new THREE.Vector3(0, 18, 95);
+    const dir = new THREE.Vector3(0.30, 0.66, 0.69).normalize();
+    state.camera.targetLook.copy(look);
+    state.camera.targetPos.copy(look).addScaledVector(dir, dist);
+    state.camera.targetZoom = zoomFactor;
+    state.camera.goalDist = dist;
+    state.camera.lerping = true;
+    updateZoomLabel();
   } else if (mode === "arena") {
     const pg = resolvePlaygroundCoords();
-    state.camera.targetTx = pg.x;
-    state.camera.targetTy = pg.y;
-    state.camera.targetTz = pg.z + 8;
-    state.camera.targetPitch = 0.58;
-    state.camera.targetZoom = clampZoom(state.canvasWidth <= 760 ? 1.45 : 2.35);
+    focusWorldPoint(pg.x, pg.y, pg.z, isPhoneViewport() ? 1.45 : 2.35, "arena");
   } else if (mode === "follow") {
     if (!state.selectedBeingId && state.universe?.beings?.length) {
       selectBeing(state.universe.beings[0].id, { speak: false });
+    } else if (state.selectedBeingId) {
+      const obj = state.beingObjects.get(state.selectedBeingId);
+      if (obj) {
+        focusWorldPoint(obj.group.position.x, obj.group.position.y + 12, obj.group.position.z, 2.4, "follow");
+      }
     }
-    state.camera.targetZoom = clampZoom(Math.max(state.camera.targetZoom, state.canvasWidth <= 760 ? 1.8 : 2.4));
   }
-  updateZoomLabel();
 }
 
-function drawOutlinedText(text, x, y, fillStyle, font) {
-  ctx.save();
-  ctx.textAlign = "center";
-  ctx.font = font;
-  ctx.lineJoin = "round";
-  ctx.lineWidth = 3.4;
-  ctx.strokeStyle = "rgba(5, 8, 20, 0.9)";
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = fillStyle;
-  ctx.fillText(text, x, y);
-  ctx.restore();
+function resizeRenderer() {
+  const w = window.innerWidth;
+  const h = Math.max(1, window.innerHeight);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+
+  positionPopoverInViewport(voicePopoverEl, voicePillBtn);
+  positionPopoverInViewport(vitalityPopoverEl, vitalityPillBtn);
+  positionPopoverInViewport(playgroundPopoverEl, competitionBannerEl);
+  positionPopoverInViewport(placePopoverEl, competitionBannerEl);
 }
 
 // ---------------------------------------------------------------------------
-// 3D Drawing Primitives: Lands, Homes, Paths, Doors, Playground & Embodied Beings
+// Load Blender GLB Assets + Clone Helpers
 // ---------------------------------------------------------------------------
-function draw3DLandPlatform(node, t) {
-  const zInfo = node.zone || {};
-  const breath = 1 + 0.024 * Math.sin(t * 1.1 + node.x * 0.01);
-  const rad = node.radius * breath;
-  const sides = 8;
-  const thickness = 18;
-
-  const topPts = [];
-  const botPts = [];
-  for (let i = 0; i < sides; i += 1) {
-    const a = (i / sides) * Math.PI * 2 + Math.PI / 8;
-    const vx = node.x + Math.cos(a) * rad;
-    const vy = node.y + Math.sin(a) * rad;
-    topPts.push(project3D(vx, vy, node.z));
-    botPts.push(project3D(vx, vy, node.z - thickness));
-  }
-
-  // Soft glow beneath island
-  const centerProj = project3D(node.x, node.y, node.z);
-  const glowR = rad * centerProj.scale * 1.4;
-  const halo = ctx.createRadialGradient(
-    centerProj.sx,
-    centerProj.sy,
-    glowR * 0.12,
-    centerProj.sx,
-    centerProj.sy,
-    glowR
-  );
-  halo.addColorStop(0, node.glow);
-  halo.addColorStop(1, "rgba(5, 8, 20, 0)");
-  ctx.beginPath();
-  ctx.arc(centerProj.sx, centerProj.sy, glowR, 0, Math.PI * 2);
-  ctx.fillStyle = halo;
-  ctx.fill();
-
-  // Extruded side faces (bottom bevel)
-  for (let i = 0; i < sides; i += 1) {
-    const next = (i + 1) % sides;
-    ctx.beginPath();
-    ctx.moveTo(topPts[i].sx, topPts[i].sy);
-    ctx.lineTo(topPts[next].sx, topPts[next].sy);
-    ctx.lineTo(botPts[next].sx, botPts[next].sy);
-    ctx.lineTo(botPts[i].sx, botPts[i].sy);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(11, 18, 40, 0.84)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-
-  // Top luminous terrace
-  ctx.beginPath();
-  topPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.sx, p.sy) : ctx.lineTo(p.sx, p.sy)));
-  ctx.closePath();
-  const topGrad = ctx.createLinearGradient(
-    centerProj.sx - glowR * 0.5,
-    centerProj.sy - glowR * 0.5,
-    centerProj.sx + glowR * 0.5,
-    centerProj.sy + glowR * 0.5
-  );
-  topGrad.addColorStop(0, "rgba(20, 32, 66, 0.92)");
-  topGrad.addColorStop(1, "rgba(10, 16, 36, 0.92)");
-  ctx.fillStyle = topGrad;
-  ctx.fill();
-
-  const calmness = Number(zInfo.calmness ?? 0.85);
-  ctx.strokeStyle = calmness < 0.5 ? "rgba(251, 138, 112, 0.55)" : node.hue;
-  ctx.globalAlpha = 0.55;
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-
-  // Inner concentric contour terrace ring
-  ctx.beginPath();
-  for (let i = 0; i < sides; i += 1) {
-    const a = (i / sides) * Math.PI * 2 + Math.PI / 8;
-    const p = project3D(node.x + Math.cos(a) * rad * 0.64, node.y + Math.sin(a) * rad * 0.64, node.z + 1);
-    if (i === 0) ctx.moveTo(p.sx, p.sy);
-    else ctx.lineTo(p.sx, p.sy);
-  }
-  ctx.closePath();
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Floating label above island edge
-  const labelAnchor = project3D(node.x, node.y - rad * 0.94, node.z + 18);
-  const isPhone = state.canvasWidth <= 760;
-  drawOutlinedText(
-    node.label,
-    labelAnchor.sx,
-    labelAnchor.sy - 6,
-    "rgba(244, 247, 251, 0.94)",
-    `600 ${Math.max(10, Math.round(12.5 * labelAnchor.scale))}px "Inter", system-ui, sans-serif`
-  );
-  if (zInfo.mood && !isPhone) {
-    drawOutlinedText(
-      zInfo.mood,
-      labelAnchor.sx,
-      labelAnchor.sy + 9,
-      "rgba(182, 196, 224, 0.78)",
-      `400 ${Math.max(9, Math.round(10.5 * labelAnchor.scale))}px "Inter", system-ui, sans-serif`
-    );
-  }
-
-  state.hitTargets.push({
-    sx: centerProj.sx,
-    sy: centerProj.sy,
-    r: Math.max(28, rad * centerProj.scale * 0.9),
-    type: "zone",
-    wx: node.x,
-    wy: node.y,
-    wz: node.z,
-    zone: { ...zInfo, name: zInfo.name || node.label, label: node.label },
-    label: node.label,
-    story: zInfo.story || `${node.label} — ${zInfo.mood || "a breathing habitat"}`,
-  });
-}
-
-function draw3DPath(fromNode, toNode, t, index = 0) {
-  const steps = 12;
-  const mx = (fromNode.x + toNode.x) * 0.5;
-  const my = (fromNode.y + toNode.y) * 0.5;
-  const dx = toNode.x - fromNode.x;
-  const dy = toNode.y - fromNode.y;
-  const cx = mx - dy * 0.14;
-  const cy = my + dx * 0.14;
-  const cz = (fromNode.z + toNode.z) * 0.5 + 4;
-
-  const points = [];
-  for (let i = 0; i <= steps; i += 1) {
-    const u = i / steps;
-    const inv = 1 - u;
-    const wx = inv * inv * fromNode.x + 2 * inv * u * cx + u * u * toNode.x;
-    const wy = inv * inv * fromNode.y + 2 * inv * u * cy + u * u * toNode.y;
-    const wz = inv * inv * fromNode.z + 2 * inv * u * cz + u * u * toNode.z;
-    points.push({ wx, wy, wz, p: project3D(wx, wy, wz) });
-  }
-
-  ctx.save();
-  ctx.beginPath();
-  points.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.p.sx, pt.p.sy) : ctx.lineTo(pt.p.sx, pt.p.sy)));
-  ctx.strokeStyle = "rgba(96, 217, 246, 0.34)";
-  ctx.lineWidth = 3.2;
-  ctx.stroke();
-
-  // Stepping stones along the path
-  for (let i = 2; i < steps - 1; i += 2) {
-    const sp = points[i].p;
-    ctx.beginPath();
-    ctx.ellipse(sp.sx, sp.sy, 4.5 * sp.scale, 2.7 * sp.scale, 0, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255, 223, 163, 0.38)";
-    ctx.fill();
-  }
-
-  // Flowing river motes
-  for (let m = 0; m < 2; m += 1) {
-    const u = (t * 0.16 + m * 0.5 + index * 0.21) % 1;
-    const inv = 1 - u;
-    const wx = inv * inv * fromNode.x + 2 * inv * u * cx + u * u * toNode.x;
-    const wy = inv * inv * fromNode.y + 2 * inv * u * cy + u * u * toNode.y;
-    const wz = inv * inv * fromNode.z + 2 * inv * u * cz + u * u * toNode.z + 2;
-    const mp = project3D(wx, wy, wz);
-    ctx.beginPath();
-    ctx.arc(mp.sx, mp.sy, 3 * mp.scale, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(190, 248, 255, 0.88)";
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function draw3DHome(home, coords, t) {
-  const base = project3D(coords.x, coords.y, coords.z);
-  const roof = project3D(coords.x, coords.y, coords.z + 28);
-  const s = base.scale;
-  const w = 18 * s;
-  const h = 15 * s;
-
-  ctx.save();
-  // Warm hearth ground glow
-  const glow = ctx.createRadialGradient(base.sx, base.sy, 2, base.sx, base.sy, 30 * s);
-  glow.addColorStop(0, "rgba(246, 196, 109, 0.36)");
-  glow.addColorStop(1, "rgba(246, 196, 109, 0)");
-  ctx.beginPath();
-  ctx.arc(base.sx, base.sy, 30 * s, 0, Math.PI * 2);
-  ctx.fillStyle = glow;
-  ctx.fill();
-
-  // Cottage body
-  ctx.beginPath();
-  ctx.roundRect(base.sx - w * 0.75, base.sy - h, w * 1.5, h, 4 * s);
-  ctx.fillStyle = "rgba(32, 42, 74, 0.94)";
-  ctx.strokeStyle = "rgba(246, 196, 109, 0.55)";
-  ctx.lineWidth = 1.3;
-  ctx.fill();
-  ctx.stroke();
-
-  // Warm glowing arched doorway
-  ctx.beginPath();
-  ctx.arc(base.sx, base.sy - 2 * s, 4.5 * s, Math.PI, 0);
-  ctx.lineTo(base.sx + 4.5 * s, base.sy);
-  ctx.lineTo(base.sx - 4.5 * s, base.sy);
-  ctx.closePath();
-  ctx.fillStyle = "#ffdfa3";
-  ctx.fill();
-
-  // Close-up warm hearth windows
-  if (s > 1.2) {
-    [-1, 1].forEach((side) => {
-      const winX = base.sx + side * w * 0.44 - 2.2 * s;
-      const winY = base.sy - h * 0.58;
-      ctx.beginPath();
-      ctx.roundRect(winX, winY, 4.4 * s, 4.4 * s, 1.2 * s);
-      ctx.fillStyle = "rgba(255, 223, 163, 0.88)";
-      ctx.fill();
-    });
-  }
-
-  // Glowing domed roof
-  ctx.beginPath();
-  ctx.moveTo(base.sx - w * 0.95, base.sy - h + 1);
-  ctx.quadraticCurveTo(roof.sx, roof.sy - 6 * s, base.sx + w * 0.95, base.sy - h + 1);
-  ctx.closePath();
-  ctx.fillStyle = "rgba(167, 139, 250, 0.78)";
-  ctx.strokeStyle = "rgba(255, 223, 163, 0.65)";
-  ctx.fill();
-  ctx.stroke();
-
-  // Floating hearth ember
-  const emberY = roof.sy - 6 * s - ((t * 14) % (12 * s));
-  ctx.beginPath();
-  ctx.arc(roof.sx + Math.sin(t * 2 + coords.x) * 2 * s, emberY, 1.8 * s, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(255, 223, 163, 0.75)";
-  ctx.fill();
-
-  if ((home.name || home.label) && (state.canvasWidth > 760 || s > 1.05)) {
-    drawOutlinedText(
-      home.label || home.name,
-      base.sx,
-      base.sy + 13 * s,
-      "rgba(255, 223, 163, 0.86)",
-      `500 ${Math.max(9, Math.round(10 * s))}px "Inter", system-ui, sans-serif`
-    );
-  }
-  ctx.restore();
-
-  state.hitTargets.push({
-    sx: base.sx,
-    sy: base.sy - h * 0.5,
-    r: Math.max(18, 22 * s),
-    type: "home",
-    wx: coords.x,
-    wy: coords.y,
-    wz: coords.z,
-    home,
-    label: home.label || home.name || "Cozy Home",
-    story: `${home.name || "Cozy Home"} — ${home.story || "A warm sanctuary hearth where beings dream and renew."} (Click to inspect)`,
-  });
-}
-
-function draw3DDoor(door, coords, t) {
-  const base = project3D(coords.x, coords.y, coords.z);
-  const top = project3D(coords.x, coords.y, coords.z + 26);
-  const s = base.scale;
-  const guarded = String(door.state || "open").toLowerCase() === "guarded";
-  const zA = door.zone_a || door.from_zone || "";
-  const zB = door.zone_b || door.to_zone || "";
-  const flashKey = `${zA}:${zB}`;
-  const flashRev = `${zB}:${zA}`;
-  let flash = Math.max(state.doorFlashes.get(flashKey) || 0, state.doorFlashes.get(flashRev) || 0);
-  if (door.recent_flash) flash = Math.max(flash, 0.85);
-  if (state.doorFlashes.get(flashKey) > 0) state.doorFlashes.set(flashKey, Math.max(0, state.doorFlashes.get(flashKey) - 0.02));
-  if (state.doorFlashes.get(flashRev) > 0) state.doorFlashes.set(flashRev, Math.max(0, state.doorFlashes.get(flashRev) - 0.02));
-
-  const archColor = guarded ? "#fb8a70" : flash > 0.1 ? "#ffdfa3" : "#4fe3c1";
-  const archW = 11 * s;
-  const archH = Math.max(16 * s, base.sy - top.sy);
-
-  ctx.save();
-  // Portal inner shimmer
-  const portalGrad = ctx.createRadialGradient(base.sx, base.sy - archH * 0.5, 1, base.sx, base.sy - archH * 0.5, archW * 1.4);
-  portalGrad.addColorStop(0, guarded ? "rgba(251, 138, 112, 0.45)" : "rgba(79, 227, 193, 0.45)");
-  portalGrad.addColorStop(1, "rgba(5, 8, 20, 0)");
-  ctx.beginPath();
-  ctx.arc(base.sx, base.sy - archH * 0.5, archW * 1.4, 0, Math.PI * 2);
-  ctx.fillStyle = portalGrad;
-  ctx.fill();
-
-  // Luminous archway pillars & crown
-  ctx.beginPath();
-  ctx.moveTo(base.sx - archW, base.sy);
-  ctx.lineTo(base.sx - archW, base.sy - archH * 0.65);
-  ctx.arc(base.sx, base.sy - archH * 0.65, archW, Math.PI, 0);
-  ctx.lineTo(base.sx + archW, base.sy);
-  ctx.strokeStyle = archColor;
-  ctx.lineWidth = (2.6 + flash * 2) * Math.max(0.8, s);
-  ctx.shadowColor = archColor;
-  ctx.shadowBlur = 12 + flash * 14;
-  ctx.stroke();
-
-  if (s > 1.2) {
-    // Illuminated runes along doorway arch in close-up
-    [-0.5, 0, 0.5].forEach((offset) => {
-      const rx = base.sx + Math.sin(offset * 1.4) * archW * 0.75;
-      const ry = base.sy - archH * 0.68 - Math.cos(offset * 1.4) * archW * 0.75;
-      ctx.beginPath();
-      ctx.arc(rx, ry, 1.6 * s, 0, Math.PI * 2);
-      ctx.fillStyle = "#ffdfa3";
-      ctx.fill();
-    });
-  }
-
-  if (guarded) {
-    // Soft protective lattice across guarded door
-    ctx.beginPath();
-    ctx.moveTo(base.sx - archW * 0.7, base.sy - archH * 0.35);
-    ctx.lineTo(base.sx + archW * 0.7, base.sy - archH * 0.55);
-    ctx.strokeStyle = "rgba(251, 138, 112, 0.75)";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  if ((door.name || door.label) && (s > 1.05 || (state.hoveredHit?.type === "door" && state.hoveredHit?.door?.id === door.id))) {
-    drawOutlinedText(
-      door.name || door.label,
-      base.sx,
-      base.sy + 12 * s,
-      guarded ? "#fb8a70" : "#60d9f6",
-      `500 ${Math.max(9, Math.round(9.5 * s))}px "Inter", system-ui, sans-serif`
-    );
-  }
-
-  state.hitTargets.push({
-    sx: base.sx,
-    sy: base.sy - archH * 0.5,
-    r: Math.max(16, 18 * s),
-    type: "door",
-    wx: coords.x,
-    wy: coords.y,
-    wz: coords.z,
-    door,
-    label: door.name || door.label || "Realm Doorway",
-    story: `${door.name || "Doorway"} (${guarded ? "Guarded" : "Open"}) — Click to inspect or toggle seal`,
-  });
-}
-
-function draw3DPlaygroundArena(pg, coords, t, compActive) {
-  const base = project3D(coords.x, coords.y, coords.z + 4);
-  const s = base.scale;
-  const rx = 44 * s;
-  const ry = 24 * s;
-
-  ctx.save();
-  // Stage outer aura
-  const stageGlow = ctx.createRadialGradient(base.sx, base.sy, rx * 0.2, base.sx, base.sy, rx * 1.4);
-  stageGlow.addColorStop(0, compActive ? "rgba(246, 196, 109, 0.42)" : "rgba(167, 139, 250, 0.28)");
-  stageGlow.addColorStop(1, "rgba(5, 8, 20, 0)");
-  ctx.beginPath();
-  ctx.arc(base.sx, base.sy, rx * 1.4, 0, Math.PI * 2);
-  ctx.fillStyle = stageGlow;
-  ctx.fill();
-
-  // Concentric 3D arena rings
-  [1.0, 0.72, 0.42].forEach((k, idx) => {
-    ctx.beginPath();
-    ctx.ellipse(base.sx, base.sy, rx * k, ry * k, 0, 0, Math.PI * 2);
-    ctx.fillStyle = idx === 0 ? "rgba(24, 22, 58, 0.78)" : "rgba(246, 196, 109, 0.12)";
-    ctx.fill();
-    ctx.strokeStyle = compActive ? "#f6c46d" : idx === 0 ? "#a78bfa" : "rgba(96, 217, 246, 0.45)";
-    ctx.lineWidth = idx === 0 ? 2 : 1.2;
-    ctx.stroke();
-  });
-
-  // 4 glowing arena beacons around rim
-  for (let i = 0; i < 4; i += 1) {
-    const a = t * (compActive ? 0.8 : 0.25) + (i * Math.PI) / 2;
-    const bx = base.sx + Math.cos(a) * rx;
-    const by = base.sy + Math.sin(a) * ry;
-    ctx.beginPath();
-    ctx.moveTo(bx, by);
-    ctx.lineTo(bx, by - 16 * s);
-    ctx.strokeStyle = "rgba(255, 223, 163, 0.72)";
-    ctx.lineWidth = 2 * s;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(bx, by - 17 * s, 3 * s, 0, Math.PI * 2);
-    ctx.fillStyle = compActive ? "#ffdfa3" : "#60d9f6";
-    ctx.fill();
-  }
-
-  ctx.restore();
-  drawOutlinedText(
-    pg?.name || pg?.label || "Starlight Arena",
-    base.sx,
-    base.sy + ry + 13 * s,
-    "#ffdfa3",
-    `600 ${Math.max(10, Math.round(11.5 * s))}px "Inter", system-ui, sans-serif`
-  );
-
-  state.hitTargets.push({
-    sx: base.sx,
-    sy: base.sy,
-    r: Math.max(24, rx * 0.9),
-    type: "playground",
-    wx: coords.x,
-    wy: coords.y,
-    wz: coords.z,
-    label: pg?.name || pg?.label || "Starlight Arena",
-    story: pg?.story || "A vibrant cosmic stage where organisms test skills, collaborate, and earn honor.",
-  });
-}
-
-function drawArticulatedBeing3D(anim, t) {
-  const being = anim.being;
-  const walkState = String(being.location?.walk_state || (String(being.mode || "").includes("SLEEP") ? "resting_home" : "walking_path"));
-  const isResting = walkState === "resting_home" || String(being.mode || "").includes("SLEEP");
-  const isCompeting = walkState === "competing_playground";
-  const isWorking = walkState === "crossing_door" || String(being.mode || "") === "DEEP_FOCUS";
-  const isMoving = (anim.speed ?? 0) > 0.15 || walkState === "walking_path" || walkState === "crossing_door";
-
-  const wanderX = walkState === "walking_path" && (anim.speed ?? 0) < 0.5 ? Math.cos(t * 0.55 + anim.phase) * 7 : 0;
-  const wanderY = walkState === "walking_path" && (anim.speed ?? 0) < 0.5 ? Math.sin(t * 0.45 + anim.phase) * 6 : 0;
-
-  const bobAmp = isResting ? 1.5 : isCompeting ? 5.5 : isMoving ? 4.0 : 2.6;
-  const bob = Math.sin(t * (isCompeting ? 5.4 : isMoving ? 4.2 : 2.1) + anim.phase) * bobAmp;
-  const proj = project3D(anim.wx + wanderX, anim.wy + wanderY, anim.wz + 12 + bob);
-  const footProj = project3D(anim.wx + wanderX, anim.wy + wanderY, anim.wz + 1);
-  const s = Math.max(0.55, proj.scale);
-
-  const pal = moodPalette(being);
-  const isSelected = state.selectedBeingId === being.id;
-  const isHovered = state.hoveredHit?.type === "being" && state.hoveredHit?.id === being.id;
-  const anatomy = being.anatomy || {};
-  const eyeStr = Number(anatomy.eyes?.strength ?? 0.75);
-  const earStr = Number(anatomy.ears?.strength ?? 0.7);
-  const tongueStr = Number(anatomy.tongue?.strength ?? 0.72);
-  const handStr = Number(anatomy.hands?.strength ?? 0.75);
-  const legStr = Number(anatomy.legs?.strength ?? 0.75);
-
-  const sx = proj.sx;
-  const sy = proj.sy;
-
-  ctx.save();
-
-  // Ground shadow
-  ctx.beginPath();
-  ctx.ellipse(footProj.sx, footProj.sy, 14 * s, 7 * s, 0, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(3, 5, 14, 0.55)";
-  ctx.fill();
-
-  // Mood / Selection / Punishment / Reward Aura
-  const auraR = (isSelected ? 40 : isHovered ? 35 : 29) * s;
-  const auraGrad = ctx.createRadialGradient(sx, sy - 6 * s, 3 * s, sx, sy - 6 * s, auraR);
-  auraGrad.addColorStop(0, pal.glow);
-  auraGrad.addColorStop(1, "rgba(5, 8, 20, 0)");
-  ctx.beginPath();
-  ctx.arc(sx, sy - 6 * s, auraR, 0, Math.PI * 2);
-  ctx.fillStyle = auraGrad;
-  ctx.fill();
-
-  if (isSelected || isHovered) {
-    ctx.beginPath();
-    ctx.ellipse(footProj.sx, footProj.sy, 22 * s, 11 * s, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = isSelected ? "#ffdfa3" : "rgba(255, 255, 255, 0.6)";
-    ctx.lineWidth = isSelected ? 2.2 : 1.4;
-    ctx.stroke();
-  }
-
-  // Brief crimson correction ring if punished recently
-  if (anim.punishTimer > 0) {
-    anim.punishTimer = Math.max(0, anim.punishTimer - 0.016);
-    ctx.beginPath();
-    ctx.ellipse(footProj.sx, footProj.sy, 24 * s, 12 * s, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(251, 138, 112, 0.85)";
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-  }
-
-  // 1. LEGS (crisp walking stride when velocity > 0.15 or strolling paths; tucked at Home)
-  const strideFreq = isMoving ? 6.2 + legStr * 3.5 : 3.0;
-  const strideAmp = isResting ? 0 : isMoving ? (6.5 + legStr * 4.0) * s : 2.4 * s;
-  const stride = Math.sin(t * strideFreq + anim.phase) * strideAmp;
-  const legLen = (isResting ? 5 : 10.5 + legStr * 3) * s;
-  ctx.strokeStyle = pal.secondary;
-  ctx.lineWidth = 2.6 * s;
-  ctx.lineCap = "round";
-  [-1, 1].forEach((side) => {
-    const hipX = sx + side * 4.5 * s;
-    const hipY = sy + 4 * s;
-    const footX = hipX + side * (isResting ? 3 * s : 1.5 * s) + (side === -1 ? stride : -stride) * 0.65;
-    const footY = hipY + legLen - (side === -1 ? Math.max(0, stride * 0.38) : Math.max(0, -stride * 0.38));
-    ctx.beginPath();
-    ctx.moveTo(hipX, hipY);
-    ctx.quadraticCurveTo(hipX + side * 2 * s, hipY + legLen * 0.5, footX, footY);
-    ctx.stroke();
-
-    if (s > 1.2) {
-      ctx.beginPath();
-      ctx.ellipse(footX + side * 1.4 * s, footY, 2.5 * s, 1.4 * s, 0, 0, Math.PI * 2);
-      ctx.fillStyle = pal.primary;
-      ctx.fill();
+function cloneGLB(key) {
+  const asset = state.assets[key];
+  if (!asset) return null;
+  const cloned = cloneSkeleton(asset.scene);
+  cloned.traverse((node) => {
+    if (node.isMesh) {
+      node.castShadow = true;
+      node.receiveShadow = true;
+      if (node.material) {
+        node.material = Array.isArray(node.material)
+          ? node.material.map((m) => m.clone())
+          : node.material.clone();
+      }
     }
   });
+  return cloned;
+}
 
-  // 2. HANDS / ARMS (gesturing, carrying golden spark orbs, or raising celebration ribbons)
-  const armWave = isCompeting || anim.rewardTimer > 0
-    ? -8 * s - Math.abs(Math.sin(t * 6 + anim.phase)) * 7 * s
-    : isWorking || isMoving
-      ? Math.sin(t * 4.8 + anim.phase) * 5.2 * s
-      : Math.sin(t * 1.8 + anim.phase) * 2.5 * s;
+function tagPickable(root, hitMeta) {
+  root.userData.hitMeta = hitMeta;
+  root.traverse((child) => {
+    child.userData.hitMeta = hitMeta;
+  });
+}
 
-  [-1, 1].forEach((side) => {
-    const shX = sx + side * 10 * s;
-    const shY = sy - 3 * s;
-    const handX = shX + side * (8 + handStr * 4) * s;
-    const handY = shY + (isCompeting || anim.rewardTimer > 0 ? armWave : 3 * s + armWave * side);
-    ctx.beginPath();
-    ctx.moveTo(shX, shY);
-    ctx.lineTo(handX, handY);
-    ctx.strokeStyle = pal.primary;
-    ctx.lineWidth = 2.4 * s;
-    ctx.stroke();
+async function loadAllAssets() {
+  const loader = new GLTFLoader();
+  const manifest = {
+    land: "/assets/land_island.glb",
+    home: "/assets/cozy_home.glb",
+    door: "/assets/rune_door.glb",
+    arena: "/assets/playground_arena.glb",
+    being: "/assets/being_rig.glb",
+    crystal: "/assets/seed_crystal.glb",
+  };
 
-    const carryingOrb = side === 1 && (isWorking || isCompeting || walkState === "walking_path");
-    ctx.beginPath();
-    ctx.arc(handX, handY, (carryingOrb ? 3.2 : 2.2 + handStr * 1.4) * s, 0, Math.PI * 2);
-    ctx.fillStyle = carryingOrb ? "#ffdfa3" : pal.secondary;
-    ctx.fill();
+  await Promise.all(
+    Object.entries(manifest).map(async ([key, url]) => {
+      try {
+        const gltf = await loader.loadAsync(url);
+        state.assets[key] = gltf;
+      } catch {
+        // Safe fallback handled if any asset unavailable
+      }
+    })
+  );
+  state.assetsReady = true;
+  if (state.universe) {
+    rebuildWorldScene(state.universe);
+  }
+}
 
-    if (s > 1.2) {
-      // Subtle finger palm shimmer in close-up
-      [-0.5, 0.5].forEach((f) => {
-        ctx.beginPath();
-        ctx.arc(handX + side * 2 * s, handY + f * 2 * s, 0.9 * s, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
-        ctx.fill();
+// ---------------------------------------------------------------------------
+// World Coordinate Mapping & Three.js Scene Sync
+// ---------------------------------------------------------------------------
+function worldCoordsForZone(zone, idx = 0) {
+  const preset = ZONE_3D[zone?.name];
+  if (preset) {
+    return {
+      x: preset.x,
+      y: preset.y,
+      z: preset.z,
+      radius: preset.radius,
+      rawX: Number(zone?.x ?? preset.x),
+      rawY: Number(zone?.y ?? preset.z),
+      rawZ: Number(zone?.z ?? preset.y),
+    };
+  }
+  if (zone && zone.x != null && zone.y != null) {
+    return {
+      x: Number(zone.x) * 1.55,
+      y: Number(zone.z ?? 10) * 1.6,
+      z: Number(zone.y) * 1.65,
+      radius: Number(zone.radius ?? 130) * 0.68,
+      rawX: Number(zone.x),
+      rawY: Number(zone.y),
+      rawZ: Number(zone.z ?? 10),
+    };
+  }
+  return [
+    { x: 0, y: 22, z: -30, radius: 96, rawX: 0, rawY: 0, rawZ: 14 },
+    { x: -335, y: 10, z: -155, radius: 92, rawX: -245, rawY: -110, rawZ: 6 },
+    { x: 335, y: 12, z: -155, radius: 92, rawX: 245, rawY: -110, rawZ: 6 },
+    { x: 0, y: 16, z: 185, radius: 90, rawX: 0, rawY: 110, rawZ: 10 },
+    { x: 0, y: 30, z: 395, radius: 88, rawX: 0, rawY: 255, rawZ: 22 },
+  ][idx % 5];
+}
+
+function syncZoneNodes() {
+  const zones = state.universe?.world?.zones || [];
+  state.zoneNodes.clear();
+  zones.forEach((zone, idx) => {
+    const preset = ZONE_3D[zone.name] || {};
+    const coords = worldCoordsForZone(zone, idx);
+    state.zoneNodes.set(zone.name, {
+      ...coords,
+      hue: preset.hue || "#4fe3c1",
+      label: zone.label || prettifyZone(zone.name),
+      zone,
+    });
+  });
+}
+
+function getZoneCenter(zoneName) {
+  return state.zoneNodes.get(zoneName) || state.zoneNodes.get("hub") || { x: 0, y: 18, z: 0, radius: 92 };
+}
+
+function resolvePlaceWorldCoords(place, fallbackZone = "hub", offsetIdx = 0) {
+  const zc = getZoneCenter(place?.zone || fallbackZone);
+  if (place && place.x != null && place.y != null && zc.rawX != null) {
+    const dx = Math.max(-zc.radius * 0.55, Math.min(zc.radius * 0.55, Number(place.x) - zc.rawX));
+    const dz = Math.max(-zc.radius * 0.55, Math.min(zc.radius * 0.55, Number(place.y) - zc.rawY));
+    return { x: zc.x + dx, y: zc.y, z: zc.z + dz };
+  }
+  const angle = offsetIdx * 1.65 + 0.5;
+  return {
+    x: zc.x + Math.cos(angle) * (zc.radius * 0.48),
+    y: zc.y,
+    z: zc.z + Math.sin(angle) * (zc.radius * 0.44),
+  };
+}
+
+function resolvePlaygroundCoords() {
+  const pgs = state.universe?.world?.playgrounds || [];
+  if (pgs.length) {
+    return resolvePlaceWorldCoords(pgs[0], pgs[0].zone || "playground", 0);
+  }
+  const f = getZoneCenter("playground");
+  return { x: f.x, y: f.y + 1, z: f.z };
+}
+
+function syncLands(zones) {
+  const seen = new Set();
+  for (const [zName, node] of state.zoneNodes.entries()) {
+    seen.add(zName);
+    let rec = state.zoneObjects.get(zName);
+    if (!rec) {
+      const root = cloneGLB("land") || new THREE.Group();
+      if (!root.children.length) {
+        const mesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(1, 0.85, 0.25, 8),
+          new THREE.MeshStandardMaterial({ color: 0x1b2a4f, roughness: 0.5 })
+        );
+        mesh.position.y = -0.125;
+        root.add(mesh);
+      }
+      worldGroup.add(root);
+      pickableRoots.push(root);
+      rec = { root, node };
+      state.zoneObjects.set(zName, rec);
+    }
+    rec.node = node;
+    rec.root.position.set(node.x, node.y, node.z);
+    rec.root.scale.set(node.radius, node.radius * 0.62, node.radius);
+
+    const rim = rec.root.getObjectByName("EnergyRim");
+    if (rim?.material) {
+      const calm = Number(node.zone?.calmness ?? 0.85);
+      const col = new THREE.Color(calm < 0.5 ? "#fb8a70" : node.hue);
+      rim.material.color.copy(col);
+      if (rim.material.emissive) rim.material.emissive.copy(col);
+    }
+
+    tagPickable(rec.root, {
+      type: "zone",
+      id: zName,
+      wx: node.x,
+      wy: node.y,
+      wz: node.z,
+      zone: { ...node.zone, name: node.zone?.name || zName, label: node.label },
+      label: node.label,
+      story: node.zone?.story || `${node.label} — ${node.zone?.mood || "a breathing habitat"}`,
+      labelYOffset: 16,
+    });
+  }
+
+  for (const [k, rec] of state.zoneObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.root);
+      state.zoneObjects.delete(k);
+    }
+  }
+}
+
+function syncPaths(pathsList) {
+  // Rebuild paths cleanly when topology changes
+  const edges = [];
+  if (pathsList && pathsList.length) {
+    pathsList.forEach((p) => {
+      edges.push([p.from_zone || p.from, p.to_zone || p.to]);
+    });
+  } else {
+    const seen = new Set();
+    for (const [zName, node] of state.zoneNodes.entries()) {
+      for (const nb of node.zone?.neighbors || []) {
+        const key = [zName, nb].sort().join("--");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push([zName, nb]);
+      }
+    }
+  }
+
+  const keySig = edges.map((e) => e.join("->")).join("|");
+  if (state.lastPathSig === keySig) return;
+  state.lastPathSig = keySig;
+
+  while (pathsGroup.children.length) pathsGroup.remove(pathsGroup.children[0]);
+  state.pathMotes = [];
+
+  edges.forEach(([fromZ, toZ], idx) => {
+    const a = getZoneCenter(fromZ);
+    const b = getZoneCenter(toZ);
+    const start = new THREE.Vector3(a.x, a.y + 1, a.z);
+    const end = new THREE.Vector3(b.x, b.y + 1, b.z);
+    const mid = start.clone().lerp(end, 0.5);
+    mid.y += 14;
+
+    const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+    const tubeGeo = new THREE.TubeGeometry(curve, 24, 2.1, 6, false);
+    const tubeMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x1c7ea8,
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.45,
+      roughness: 0.3,
+    });
+    pathsGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
+
+    // Glowing motes traveling along path
+    for (let m = 0; m < 2; m += 1) {
+      const mote = new THREE.Mesh(
+        new THREE.SphereGeometry(2.6, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xbef8ff })
+      );
+      pathsGroup.add(mote);
+      state.pathMotes.push({ mesh: mote, curve, offset: m * 0.5 + idx * 0.19 });
+    }
+  });
+}
+
+function syncHomes(homes) {
+  const seen = new Set();
+  homes.forEach((home, idx) => {
+    const hid = home.id || home.name || `home-${idx}`;
+    seen.add(hid);
+    const coords = resolvePlaceWorldCoords(home, home.zone || "alpha-sector", idx);
+    let rec = state.homeObjects.get(hid);
+    if (!rec) {
+      const root = cloneGLB("home") || new THREE.Group();
+      worldGroup.add(root);
+      pickableRoots.push(root);
+      rec = { root, home };
+      state.homeObjects.set(hid, rec);
+    }
+    rec.home = home;
+    rec.root.position.set(coords.x, coords.y, coords.z);
+    rec.root.scale.setScalar(34);
+
+    tagPickable(rec.root, {
+      type: "home",
+      id: hid,
+      wx: coords.x,
+      wy: coords.y,
+      wz: coords.z,
+      home,
+      label: home.label || home.name || "Cozy Home",
+      story: `${home.name || "Cozy Home"} — ${home.story || "A warm sanctuary hearth where beings dream and renew."}`,
+      labelYOffset: 36,
+    });
+  });
+
+  for (const [k, rec] of state.homeObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.root);
+      state.homeObjects.delete(k);
+    }
+  }
+}
+
+function syncDoors(doors) {
+  const seen = new Set();
+  doors.forEach((door, idx) => {
+    const did = door.id || door.name || `door-${idx}`;
+    seen.add(did);
+    const za = door.zone_a || door.from_zone;
+    const zb = door.zone_b || door.to_zone;
+    let coords;
+    let angle = 0;
+    if (za && zb) {
+      const a = getZoneCenter(za);
+      const b = getZoneCenter(zb);
+      coords = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 + 8, z: (a.z + b.z) * 0.5 };
+      angle = Math.atan2(b.x - a.x, b.z - a.z);
+    } else {
+      coords = resolvePlaceWorldCoords(door, door.zone || "hub", idx);
+    }
+
+    let rec = state.doorObjects.get(did);
+    if (!rec) {
+      const root = cloneGLB("door") || new THREE.Group();
+      worldGroup.add(root);
+      pickableRoots.push(root);
+      rec = { root, door };
+      state.doorObjects.set(did, rec);
+    }
+    rec.door = door;
+    rec.root.position.set(coords.x, coords.y, coords.z);
+    rec.root.rotation.y = angle;
+    rec.root.scale.setScalar(29);
+
+    const guarded = String(door.state || "open").toLowerCase() === "guarded";
+    const flashKey = `${za || ""}:${zb || ""}`;
+    const flash = Math.max(state.doorFlashes.get(flashKey) || 0, door.recent_flash ? 0.85 : 0);
+    const portal = rec.root.getObjectByName("PortalMembrane");
+    const lattice = rec.root.getObjectByName("LatticeBars");
+    if (portal?.material) {
+      const col = new THREE.Color(guarded ? "#fb8a70" : flash > 0.15 ? "#ffdfa3" : "#4fe3c1");
+      portal.material.color.copy(col);
+      if (portal.material.emissive) portal.material.emissive.copy(col);
+      portal.material.transparent = true;
+      portal.material.opacity = guarded ? 0.42 : 0.62;
+    }
+    if (lattice) lattice.visible = guarded;
+
+    tagPickable(rec.root, {
+      type: "door",
+      id: did,
+      wx: coords.x,
+      wy: coords.y,
+      wz: coords.z,
+      door,
+      label: door.name || door.label || "Realm Doorway",
+      story: `${door.name || "Doorway"} (${guarded ? "Guarded" : "Open"}) — Click to inspect or toggle seal`,
+      labelYOffset: 34,
+    });
+  });
+
+  for (const [k, rec] of state.doorObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.root);
+      state.doorObjects.delete(k);
+    }
+  }
+}
+
+function syncPlaygrounds(playgrounds, comp) {
+  const list = playgrounds && playgrounds.length
+    ? playgrounds
+    : state.zoneNodes.has("playground")
+      ? [{ id: "starlight-arena", name: "Starlight Arena", zone: "playground" }]
+      : [];
+
+  const seen = new Set();
+  const compActive = Boolean(comp && (comp.active || comp.status === "active"));
+
+  list.forEach((pg, idx) => {
+    const pid = pg.id || pg.name || `pg-${idx}`;
+    seen.add(pid);
+    const coords = resolvePlaceWorldCoords(pg, pg.zone || "playground", idx);
+    let rec = state.playgroundObjects.get(pid);
+    if (!rec) {
+      const root = cloneGLB("arena") || new THREE.Group();
+      worldGroup.add(root);
+      pickableRoots.push(root);
+      rec = { root, pg };
+      state.playgroundObjects.set(pid, rec);
+    }
+    rec.pg = pg;
+    rec.root.position.set(coords.x, coords.y + 0.5, coords.z);
+    rec.root.scale.setScalar(58);
+
+    for (let i = 0; i < 4; i += 1) {
+      const crystal = rec.root.getObjectByName(`BeaconCrystal${i}`);
+      if (crystal?.material?.emissive) {
+        crystal.material.emissive.set(compActive ? "#ffdfa3" : "#60d9f6");
+      }
+    }
+
+    tagPickable(rec.root, {
+      type: "playground",
+      id: pid,
+      wx: coords.x,
+      wy: coords.y + 8,
+      wz: coords.z,
+      label: pg.name || pg.label || "Starlight Arena",
+      story: pg.story || "A vibrant cosmic stage where organisms test skills, collaborate, and earn honor.",
+      labelYOffset: 34,
+    });
+  });
+
+  for (const [k, rec] of state.playgroundObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.root);
+      state.playgroundObjects.delete(k);
+    }
+  }
+}
+
+function syncEntities(entities) {
+  const seen = new Set();
+  entities.slice(0, 24).forEach((ent, idx) => {
+    const eid = ent.entity_id || ent.id || `ent-${idx}`;
+    seen.add(eid);
+    const zc = getZoneCenter(ent.zone);
+    const angle = idx * 1.4 + 0.6;
+    const baseRadius = zc.radius * 0.58;
+    const wx = zc.x + Math.cos(angle) * baseRadius;
+    const wz = zc.z + Math.sin(angle) * baseRadius;
+    const wy = zc.y + 18;
+
+    let rec = state.entityObjects.get(eid);
+    if (!rec) {
+      const root = cloneGLB("crystal") || new THREE.Group();
+      if (!root.children.length) {
+        root.add(new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.5, 0),
+          new THREE.MeshStandardMaterial({ color: 0xf6c46d, emissive: 0xf6c46d, emissiveIntensity: 1.5 })
+        ));
+      }
+      worldGroup.add(root);
+      pickableRoots.push(root);
+      rec = { root, ent, basePos: new THREE.Vector3(wx, wy, wz), phase: idx * 1.3 };
+      state.entityObjects.set(eid, rec);
+    }
+    rec.ent = ent;
+    rec.basePos.set(wx, wy, wz);
+    rec.root.scale.setScalar(8.5);
+
+    const resolved = String(ent.state || "").toLowerCase() === "resolved";
+    const gem = rec.root.getObjectByName("CrystalCore");
+    if (gem?.material) {
+      const col = new THREE.Color(resolved ? "#4fe3c1" : "#f6c46d");
+      gem.material.color.copy(col);
+      if (gem.material.emissive) gem.material.emissive.copy(col);
+    }
+
+    tagPickable(rec.root, {
+      type: "entity",
+      id: eid,
+      wx,
+      wy,
+      wz,
+      entity: ent,
+      label: ent.title || "Thought Spark",
+      story: ent.story || ent.title || "A glowing spark drifting in the sanctuary.",
+      labelYOffset: 12,
+    });
+  });
+
+  for (const [k, rec] of state.entityObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.root);
+      state.entityObjects.delete(k);
+    }
+  }
+}
+
+function syncBeings(beings) {
+  const seen = new Set();
+  const zoneBuckets = new Map();
+  beings.forEach((b) => {
+    const z = b.zone || "hub";
+    if (!zoneBuckets.has(z)) zoneBuckets.set(z, []);
+    zoneBuckets.get(z).push(b);
+  });
+
+  beings.forEach((being) => {
+    seen.add(being.id);
+    const zc = getZoneCenter(being.zone);
+    const siblings = zoneBuckets.get(being.zone || "hub") || [being];
+    const indexInZone = siblings.indexOf(being);
+    const count = siblings.length;
+    const walkState = String(being.location?.walk_state || "");
+
+    let tx;
+    let tz;
+    let ty = zc.y + 0.5;
+    if (walkState === "crossing_door" && being.location?.x != null && zc.rawX != null) {
+      const dx = Number(being.location.x) - zc.rawX;
+      const dz = Number(being.location.y) - zc.rawY;
+      tx = zc.x + dx * 1.35;
+      tz = zc.z + dz * 1.35;
+      ty = zc.y + 4;
+    } else if (count === 1) {
+      tx = zc.x + zc.radius * 0.24;
+      tz = zc.z + zc.radius * 0.22;
+    } else {
+      const angleOffset = (indexInZone / count) * Math.PI * 2 + 0.35;
+      const orbitDist = Math.min(zc.radius * 0.68, Math.max(44, count * 13));
+      tx = zc.x + Math.cos(angleOffset) * orbitDist;
+      tz = zc.z + Math.sin(angleOffset) * (orbitDist * 0.86);
+      if (walkState === "competing_playground") ty = zc.y + 6;
+    }
+
+    let rec = state.beingObjects.get(being.id);
+    if (!rec) {
+      const root = cloneGLB("being") || new THREE.Group();
+      root.position.set(tx, ty, tz);
+      root.scale.setScalar(25);
+      worldGroup.add(root);
+      pickableRoots.push(root);
+
+      // Selection ground ring
+      const ringGeo = new THREE.RingGeometry(0.45, 0.54, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffdfa3,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.0,
+      });
+      const selRing = new THREE.Mesh(ringGeo, ringMat);
+      selRing.position.y = 0.03;
+      root.add(selRing);
+
+      const parts = {
+        torso: root.getObjectByName("Torso"),
+        belly: root.getObjectByName("BellyCore"),
+        head: root.getObjectByName("Head"),
+        eyeL: root.getObjectByName("EyeL"),
+        eyeR: root.getObjectByName("EyeR"),
+        earL: root.getObjectByName("EarL"),
+        earR: root.getObjectByName("EarR"),
+        mouth: root.getObjectByName("Mouth"),
+        armL: root.getObjectByName("ArmL"),
+        armR: root.getObjectByName("ArmR"),
+        legL: root.getObjectByName("LegL"),
+        legR: root.getObjectByName("LegR"),
+        crown: root.getObjectByName("CrownHalo"),
+        organs: [0, 1, 2, 3, 4].map((i) => root.getObjectByName(`OrganOrb${i}`)),
+        selRing,
+      };
+
+      rec = {
+        group: root,
+        parts,
+        targetPos: new THREE.Vector3(tx, ty, tz),
+        phase: Math.random() * Math.PI * 2,
+        blinkTimer: 1.4 + Math.random() * 3.0,
+        rewardTimer: 0,
+        punishTimer: 0,
+        speakTimer: 0,
+        speed: 0,
+        prevRewards: Number(being.rewards ?? 0),
+        prevPunishments: Number(being.punishments ?? 0),
+        being,
+      };
+      state.beingObjects.set(being.id, rec);
+    } else {
+      if (rec.being.zone !== being.zone) {
+        triggerFilament(rec.being.zone, being.zone, "#60d9f6");
+        triggerRipple(being.zone, "#f6c46d", 1.0);
+        state.doorFlashes.set(`${rec.being.zone}:${being.zone}`, 1.0);
+      }
+      const rNow = Number(being.rewards ?? 0);
+      const pNow = Number(being.punishments ?? 0);
+      if (rNow > rec.prevRewards) {
+        rec.rewardTimer = 3.2;
+        spawnFxBurst(tx, ty + 28, tz, "reward");
+        playHarmonicChime("reward");
+      }
+      if (pNow > rec.prevPunishments) {
+        rec.punishTimer = 2.8;
+        spawnFxBurst(tx, ty + 24, tz, "punish");
+      }
+      rec.prevRewards = rNow;
+      rec.prevPunishments = pNow;
+      rec.targetPos.set(tx, ty, tz);
+      rec.being = being;
+    }
+
+    // Tint organism aura & organs to live mood/vitality
+    const pal = moodPalette(being);
+    const pCol = new THREE.Color(pal.primary);
+    const sCol = new THREE.Color(pal.secondary);
+    if (rec.parts.torso?.material) {
+      rec.parts.torso.material.color.copy(pCol);
+      if (rec.parts.torso.material.emissive) rec.parts.torso.material.emissive.copy(pCol);
+    }
+    if (rec.parts.armL?.material) rec.parts.armL.material.color.copy(sCol);
+    if (rec.parts.armR?.material) rec.parts.armR.material.color.copy(sCol);
+    if (rec.parts.legL?.material) rec.parts.legL.material.color.copy(sCol);
+    if (rec.parts.legR?.material) rec.parts.legR.material.color.copy(sCol);
+
+    const organs = being.organs || [];
+    rec.parts.organs.forEach((orb, idx) => {
+      if (!orb?.material) return;
+      const vit = Number(organs[idx]?.vitality ?? 0.85);
+      const oCol = new THREE.Color(vit > 0.7 ? pal.secondary : "#fb8a70");
+      orb.material.color.copy(oCol);
+      if (orb.material.emissive) orb.material.emissive.copy(oCol);
+    });
+
+    const honor = Number(being.honor ?? 0);
+    const label = honor > 0 ? `${being.name || being.id} ★${honor}` : (being.name || being.id);
+    tagPickable(rec.group, {
+      type: "being",
+      id: being.id,
+      wx: rec.group.position.x,
+      wy: rec.group.position.y + 12,
+      wz: rec.group.position.z,
+      label,
+      story: `${being.name} — ${being.mood_phrase || "quietly present"}`,
+      labelYOffset: 28,
+    });
+  });
+
+  for (const [k, rec] of state.beingObjects.entries()) {
+    if (!seen.has(k)) {
+      worldGroup.remove(rec.group);
+      state.beingObjects.delete(k);
+    }
+  }
+}
+
+function rebuildWorldScene(data) {
+  if (!data?.world || !state.assetsReady) return;
+  syncZoneNodes();
+  syncLands(data.world.zones || []);
+  syncPaths(data.world.paths || []);
+  syncHomes(data.world.homes || []);
+  syncDoors(data.world.doors || []);
+  syncPlaygrounds(data.world.playgrounds || [], data.world.competition);
+  syncEntities(data.world.entities || []);
+  syncBeings(data.beings || []);
+}
+
+// ---------------------------------------------------------------------------
+// 3D Ripples, Synaptic Filaments & Reward/Punishment Bursts
+// ---------------------------------------------------------------------------
+function triggerRipple(zoneName, color = "#4fe3c1", strength = 1.0) {
+  const zc = getZoneCenter(zoneName);
+  const geo = new THREE.RingGeometry(0.82, 1.0, 32);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(color),
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(zc.x, zc.y + 2, zc.z);
+  mesh.scale.setScalar(zc.radius * 0.25);
+  fxGroup.add(mesh);
+  state.ripples.push({
+    mesh,
+    r: zc.radius * 0.25,
+    maxR: zc.radius * (1.55 + strength * 0.45),
+    alpha: 0.85,
+  });
+}
+
+function triggerFilament(fromZone, toZone, color = "#f6c46d") {
+  const a = getZoneCenter(fromZone);
+  const b = getZoneCenter(toZone);
+  if (a === b) return;
+  const start = new THREE.Vector3(a.x, a.y + 18, a.z);
+  const end = new THREE.Vector3(b.x, b.y + 18, b.z);
+  const mid = start.clone().lerp(end, 0.5);
+  mid.y += 75;
+  const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(4.5, 10, 10),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(color) })
+  );
+  fxGroup.add(mesh);
+  state.filaments.push({ mesh, curve, progress: 0 });
+}
+
+function spawnFxBurst(wx, wy, wz, kind = "reward") {
+  const mesh = new THREE.Mesh(
+    new THREE.OctahedronGeometry(kind === "reward" ? 5.5 : 4.5, 0),
+    new THREE.MeshBasicMaterial({
+      color: new THREE.Color(kind === "reward" ? "#ffdfa3" : "#fb8a70"),
+      transparent: true,
+      opacity: 1.0,
+    })
+  );
+  mesh.position.set(wx, wy, wz);
+  fxGroup.add(mesh);
+  state.fxBursts.push({ mesh, life: 1.0 });
+}
+
+// ---------------------------------------------------------------------------
+// Projected HTML Label Overlay (Razor-Sharp at 35%-600% Zoom)
+// ---------------------------------------------------------------------------
+const _projVec = new THREE.Vector3();
+
+function updateFloatingLabels(distToTarget) {
+  if (!labelsLayerEl) return;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const isPhone = w <= 760;
+  const activeIds = new Set();
+
+  const items = [];
+  state.zoneObjects.forEach((rec, key) => {
+    items.push({
+      key: `zone:${key}`,
+      text: rec.node.label,
+      pos: new THREE.Vector3(rec.node.x, rec.node.y + 20, rec.node.z - rec.node.radius * 0.72),
+      cls: "is-land",
+    });
+  });
+
+  state.playgroundObjects.forEach((rec, key) => {
+    items.push({
+      key: `pg:${key}`,
+      text: rec.pg.name || "Starlight Arena",
+      pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z + 24),
+      cls: "is-sub",
+    });
+  });
+
+  if (!isPhone || distToTarget < 380) {
+    state.homeObjects.forEach((rec, key) => {
+      items.push({
+        key: `home:${key}`,
+        text: rec.home.name || "Home",
+        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z),
+        cls: "is-sub",
+      });
+    });
+  }
+
+  if (distToTarget < 340) {
+    state.doorObjects.forEach((rec, key) => {
+      items.push({
+        key: `door:${key}`,
+        text: rec.door.name || "Door",
+        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 34, rec.root.position.z),
+        cls: "is-sub",
+      });
+    });
+  }
+
+  state.entityObjects.forEach((rec, key) => {
+    const hovered = state.hoveredHit?.type === "entity" && state.hoveredHit?.id === key;
+    if (hovered || distToTarget < 290) {
+      items.push({
+        key: `ent:${key}`,
+        text: rec.ent.title || "Wonder",
+        pos: new THREE.Vector3(rec.root.position.x, rec.root.position.y + 12, rec.root.position.z),
+        cls: "is-sub",
       });
     }
   });
 
-  // 3. TORSO & HEAD CORE
-  const bodyR = 11.5 * s;
-  const torsoGrad = ctx.createRadialGradient(sx - 3 * s, sy - 6 * s, 2 * s, sx, sy - 3 * s, bodyR);
-  torsoGrad.addColorStop(0, "#ffffff");
-  torsoGrad.addColorStop(0.45, pal.primary);
-  torsoGrad.addColorStop(1, "rgba(12, 20, 46, 0.92)");
-  ctx.beginPath();
-  ctx.ellipse(sx, sy - 3 * s, bodyR, bodyR * 1.12, 0, 0, Math.PI * 2);
-  ctx.fillStyle = torsoGrad;
-  ctx.fill();
-
-  // Head dome
-  const headY = sy - 16 * s;
-  const headR = 8.2 * s;
-  ctx.beginPath();
-  ctx.arc(sx, headY, headR, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(18, 28, 58, 0.94)";
-  ctx.strokeStyle = pal.primary;
-  ctx.lineWidth = 1.6 * s;
-  ctx.fill();
-  ctx.stroke();
-
-  // 4. EARS (expressive listening antennae/ears + soft sound wave arcs)
-  const earTwitch = Math.sin(t * 2.4 + anim.phase) * 0.14;
-  [-1, 1].forEach((side) => {
-    const ex = sx + side * (headR * 0.9);
-    const ey = headY - 3 * s;
-    const tipX = ex + side * (4.5 + earStr * 3.5) * s;
-    const tipY = ey - (5 + earStr * 3) * s + earTwitch * 6 * s * side;
-    ctx.beginPath();
-    ctx.moveTo(ex, ey);
-    ctx.lineTo(tipX, tipY);
-    ctx.strokeStyle = "#60d9f6";
-    ctx.lineWidth = 2.1 * s;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 2 * s, 0, Math.PI * 2);
-    ctx.fillStyle = "#c4b5fd";
-    ctx.fill();
-
-    if (earStr > 0.72 && Math.sin(t * 2.5 + anim.phase) > 0.55) {
-      ctx.beginPath();
-      ctx.arc(tipX, tipY, 5.5 * s, side === -1 ? Math.PI * 0.8 : -Math.PI * 0.4, side === -1 ? Math.PI * 1.4 : Math.PI * 0.3);
-      ctx.strokeStyle = "rgba(96, 217, 246, 0.45)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
+  state.beingObjects.forEach((rec, key) => {
+    const honor = Number(rec.being.honor ?? 0);
+    const label = honor > 0 ? `${rec.being.name || key} ★${honor}` : (rec.being.name || key);
+    items.push({
+      key: `being:${key}`,
+      text: label,
+      pos: new THREE.Vector3(rec.group.position.x, rec.group.position.y + 28, rec.group.position.z),
+      cls: state.selectedBeingId === key ? "is-selected" : "",
+    });
   });
 
-  // 5. EYES (blinking & looking toward active sparks or arena)
-  anim.blinkTimer -= 0.016;
-  if (anim.blinkTimer < -0.14) anim.blinkTimer = 2.4 + Math.random() * 3.2;
-  const blinking = anim.blinkTimer < 0;
-  const gazeX = Math.sin(t * 0.9 + anim.phase) * 1.1 * s;
-  const eyeR = (1.5 + eyeStr * 1.0) * s;
-  [-1, 1].forEach((side) => {
-    const ex = sx + side * 3.1 * s + gazeX;
-    const ey = headY - 1 * s;
-    if (blinking) {
-      ctx.beginPath();
-      ctx.moveTo(ex - eyeR, ey);
-      ctx.lineTo(ex + eyeR, ey);
-      ctx.strokeStyle = "#ffdfa3";
-      ctx.lineWidth = 1.4 * s;
-      ctx.stroke();
-    } else {
-      ctx.beginPath();
-      ctx.arc(ex, ey, eyeR, 0, Math.PI * 2);
-      ctx.fillStyle = "#ffdfa3";
-      ctx.fill();
+  items.forEach((item) => {
+    _projVec.copy(item.pos).project(camera);
+    if (_projVec.z < -1 || _projVec.z > 1) return;
+    const sx = (_projVec.x * 0.5 + 0.5) * w;
+    const sy = (-_projVec.y * 0.5 + 0.5) * h;
+    if (sx < -60 || sx > w + 60 || sy < -40 || sy > h + 40) return;
 
-      if (s > 1.2) {
-        // Pupil & eyeshine in close-up
-        ctx.beginPath();
-        ctx.arc(ex + gazeX * 0.25, ey, eyeR * 0.45, 0, Math.PI * 2);
-        ctx.fillStyle = "#080c1c";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(ex - eyeR * 0.28, ey - eyeR * 0.28, eyeR * 0.24, 0, Math.PI * 2);
-        ctx.fillStyle = "#ffffff";
-        ctx.fill();
-      }
+    activeIds.add(item.key);
+    let el = state.labelPool.get(item.key);
+    if (!el) {
+      el = document.createElement("span");
+      el.className = "world-label-tag";
+      labelsLayerEl.appendChild(el);
+      state.labelPool.set(item.key, el);
     }
+    el.className = `world-label-tag ${item.cls}`.trim();
+    el.textContent = item.text;
+    el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
   });
 
-  // 6. TONGUE / VOICE (expressive voice ripple when communicating or speaking)
-  const speakingNow = anim.speakTimer > 0 || (isSelected && whisperVoiceStateEl.textContent.includes("Speaking"));
-  if (anim.speakTimer > 0) anim.speakTimer = Math.max(0, anim.speakTimer - 0.016);
-  const mouthOpen = speakingNow || (tongueStr > 0.78 && Math.sin(t * 4.2 + anim.phase) > 0.65);
-  ctx.beginPath();
-  if (mouthOpen) {
-    ctx.ellipse(sx, headY + 3.4 * s, 2.3 * s, 1.8 * s, 0, 0, Math.PI * 2);
-    ctx.fillStyle = "#fb8a70";
-    ctx.fill();
-    if (s > 1.2) {
-      ctx.beginPath();
-      ctx.arc(sx, headY + 3.4 * s, 4.5 * s, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255, 223, 163, 0.28)";
-      ctx.fill();
+  for (const [key, el] of state.labelPool.entries()) {
+    if (!activeIds.has(key)) {
+      el.remove();
+      state.labelPool.delete(key);
     }
-    // Speech ripple ring
-    const spR = (8 + ((t * 18) % 14)) * s;
-    ctx.beginPath();
-    ctx.arc(sx, headY + 3 * s, spR, -Math.PI * 0.25, Math.PI * 0.25);
-    ctx.strokeStyle = "rgba(255, 223, 163, 0.55)";
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-  } else {
-    ctx.arc(sx, headY + 2.8 * s, 2.1 * s, 0.15 * Math.PI, 0.85 * Math.PI);
-    ctx.strokeStyle = "rgba(255, 223, 163, 0.85)";
-    ctx.lineWidth = 1.2 * s;
-    ctx.stroke();
   }
-
-  // Reward golden halo / rising stars
-  if (anim.rewardTimer > 0) {
-    anim.rewardTimer = Math.max(0, anim.rewardTimer - 0.016);
-    ctx.beginPath();
-    ctx.ellipse(sx, headY - 12 * s, 10 * s, 3.6 * s, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = "#ffdfa3";
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  }
-
-  // 5 tiny orbiting vital-organ lights around waist
-  const organs = being.organs || [];
-  for (let o = 0; o < 5; o += 1) {
-    const org = organs[o];
-    const vit = Number(org?.vitality ?? 0.85);
-    const oa = t * 0.85 + anim.phase + (o * Math.PI * 2) / 5;
-    const ox = sx + Math.cos(oa) * 16 * s;
-    const oy = sy - 3 * s + Math.sin(oa) * 6 * s;
-    ctx.beginPath();
-    ctx.arc(ox, oy, (1.6 + vit * 1.2) * s, 0, Math.PI * 2);
-    ctx.fillStyle = vit > 0.7 ? pal.secondary : "#fb8a70";
-    ctx.fill();
-  }
-
-  // Name & subtle honor glint
-  const honor = Number(being.honor ?? 0);
-  const label = honor > 0 ? `${being.name || being.id} ★${honor}` : (being.name || being.id);
-  drawOutlinedText(
-    label,
-    sx,
-    footProj.sy + 17 * s,
-    isSelected ? "#ffdfa3" : "rgba(244, 247, 251, 0.94)",
-    `${isSelected ? "600" : "500"} ${Math.max(9.5, Math.round(11.5 * s))}px "Inter", system-ui, sans-serif`
-  );
-
-  ctx.restore();
-
-  state.hitTargets.push({
-    sx,
-    sy: sy - 6 * s,
-    r: Math.max(22, 26 * s),
-    type: "being",
-    id: being.id,
-    wx: anim.wx + wanderX,
-    wy: anim.wy + wanderY,
-    wz: anim.wz,
-    label: being.name || being.id,
-    story: `${being.name} — ${being.mood_phrase || "quietly present"}`,
-    depth: proj.depth,
-  });
 }
 
 // ---------------------------------------------------------------------------
-// 60fps Render Loop
+// 60fps Three.js Animation Loop
 // ---------------------------------------------------------------------------
-function renderFrame(nowMs) {
+let lastFrameTime = performance.now();
+
+function animate(nowMs) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (nowMs - lastFrameTime) * 0.001);
+  lastFrameTime = nowMs;
   const t = nowMs * 0.001;
-  const w = state.canvasWidth;
-  const h = state.canvasHeight;
-  ctx.clearRect(0, 0, w, h);
 
-  // Smoothly lerp camera toward target (including Follow Being)
-  const cam = state.camera;
-  if (cam.mode === "follow" && state.selectedBeingId) {
-    const anim = state.beingsAnim.get(state.selectedBeingId);
-    if (anim) {
-      cam.targetTx = anim.wx;
-      cam.targetTy = anim.wy;
-      cam.targetTz = anim.wz + 8;
-    }
-  }
-  cam.tx += (cam.targetTx - cam.tx) * 0.08;
-  cam.ty += (cam.targetTy - cam.ty) * 0.08;
-  cam.tz += (cam.targetTz - cam.tz) * 0.08;
-  cam.yaw += (cam.targetYaw - cam.yaw) * 0.1;
-  cam.pitch += (cam.targetPitch - cam.pitch) * 0.1;
-  cam.zoom += (cam.targetZoom - cam.zoom) * 0.1;
-
-  // Starfield dust
-  for (const s of state.stars) {
-    const twinkle = 0.24 + 0.55 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
-    ctx.beginPath();
-    ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(218, 232, 255, ${twinkle.toFixed(3)})`;
-    ctx.fill();
-  }
-
-  state.hitTargets = [];
-
-  // 1. Paths connecting neighboring lands (drawn below platforms/actors)
-  const paths = state.universe?.world?.paths || [];
-  if (paths.length) {
-    paths.forEach((p, idx) => {
-      const a = getZoneCenter(p.from_zone || p.from);
-      const b = getZoneCenter(p.to_zone || p.to);
-      draw3DPath(a, b, t, idx);
-    });
-  } else {
-    const drawnEdges = new Set();
-    for (const [zName, node] of state.zoneNodes.entries()) {
-      for (const nb of node.zone?.neighbors || []) {
-        const nbNode = state.zoneNodes.get(nb);
-        if (!nbNode) continue;
-        const key = [zName, nb].sort().join("--");
-        if (drawnEdges.has(key)) continue;
-        drawnEdges.add(key);
-        draw3DPath(node, nbNode, t, drawnEdges.size);
+  // Smooth camera transition / Follow Being
+  if (state.camera.mode === "follow" && state.selectedBeingId) {
+    const bRec = state.beingObjects.get(state.selectedBeingId);
+    if (bRec) {
+      const followTarget = new THREE.Vector3(
+        bRec.group.position.x,
+        bRec.group.position.y + 12,
+        bRec.group.position.z
+      );
+      if (state.camera.lerping) {
+        const delta = followTarget.clone().sub(state.camera.targetLook);
+        state.camera.targetLook.copy(followTarget);
+        state.camera.targetPos.add(delta);
+      } else {
+        const offset = camera.position.clone().sub(controls.target);
+        controls.target.lerp(followTarget, 0.08);
+        camera.position.copy(controls.target).add(offset);
       }
     }
   }
 
-  // 2. 3D Land Platforms sorted back-to-front by projected depth
-  const sortedZones = [...state.zoneNodes.values()]
-    .map((node) => ({ node, p: project3D(node.x, node.y, node.z) }))
-    .sort((a, b) => a.p.depth - b.p.depth);
-  sortedZones.forEach(({ node }) => draw3DLandPlatform(node, t));
+  if (state.camera.lerping) {
+    controls.target.lerp(state.camera.targetLook, 0.12);
+    camera.position.lerp(state.camera.targetPos, 0.12);
+    if (
+      camera.position.distanceTo(state.camera.targetPos) < 0.8 &&
+      controls.target.distanceTo(state.camera.targetLook) < 0.5
+    ) {
+      state.camera.lerping = false;
+    }
+  }
 
-  // 3. Expanding 3D Ripples on lands
+  controls.update();
+  const distToTarget = camera.position.distanceTo(controls.target);
+  updateZoomLabel();
+
+  starfield.rotation.y += dt * 0.008;
+
+  // Path motes
+  state.pathMotes.forEach((m) => {
+    const u = (t * 0.16 + m.offset) % 1;
+    m.curve.getPoint(u, m.mesh.position);
+  });
+
+  // Floating seed crystals
+  state.entityObjects.forEach((rec) => {
+    rec.root.position.y = rec.basePos.y + Math.sin(t * 2.1 + rec.phase) * 3.5;
+    rec.root.rotation.y = t * 0.9 + rec.phase;
+    const ring = rec.root.getObjectByName("CrystalAuraRing");
+    if (ring) ring.rotation.z = t * 1.4;
+  });
+
+  // Playground beacon crystal spin
+  state.playgroundObjects.forEach((rec) => {
+    for (let i = 0; i < 4; i += 1) {
+      const c = rec.root.getObjectByName(`BeaconCrystal${i}`);
+      if (c) c.rotation.y = t * 1.5 + i;
+    }
+  });
+
+  // Articulated 3D Beings locomotion & anatomy animations
+  state.beingObjects.forEach((rec, id) => {
+    const prev = rec.group.position.clone();
+    rec.group.position.lerp(rec.targetPos, 0.042);
+
+    const being = rec.being;
+    const walkState = String(
+      being.location?.walk_state || (String(being.mode || "").includes("SLEEP") ? "resting_home" : "walking_path")
+    );
+    const isResting = walkState === "resting_home" || String(being.mode || "").includes("SLEEP");
+    const isCompeting = walkState === "competing_playground";
+    const isWorking = walkState === "crossing_door" || String(being.mode || "") === "DEEP_FOCUS";
+
+    const moveVec = rec.group.position.clone().sub(prev);
+    rec.speed = moveVec.length() / Math.max(0.001, dt);
+    const isMoving = rec.speed > 2.0 || walkState === "walking_path" || walkState === "crossing_door";
+
+    // Gentle local stroll when walking_path between polls
+    if (walkState === "walking_path" && rec.speed < 2.0) {
+      const strollAngle = t * 0.55 + rec.phase;
+      rec.group.position.x += Math.cos(strollAngle) * 0.08;
+      rec.group.position.z += Math.sin(strollAngle) * 0.08;
+    }
+
+    // Face movement direction cleanly
+    if (moveVec.lengthSq() > 0.01) {
+      const targetYaw = Math.atan2(moveVec.x, moveVec.z);
+      rec.group.rotation.y += (targetYaw - rec.group.rotation.y) * 0.12;
+    } else if (isCompeting) {
+      rec.group.rotation.y = Math.sin(t * 1.1 + rec.phase) * 0.4;
+    }
+
+    const anatomy = being.anatomy || {};
+    const legStr = Number(anatomy.legs?.strength ?? 0.75);
+    const handStr = Number(anatomy.hands?.strength ?? 0.75);
+    const earStr = Number(anatomy.ears?.strength ?? 0.7);
+    const tongueStr = Number(anatomy.tongue?.strength ?? 0.72);
+    const p = rec.parts;
+
+    // Legs stride
+    const stride = isResting ? 0 : Math.sin(t * (isMoving ? 6.5 + legStr * 3.0 : 2.2) + rec.phase) * (isMoving ? 0.52 : 0.14);
+    if (p.legL) p.legL.rotation.x = isResting ? -0.45 : stride;
+    if (p.legR) p.legR.rotation.x = isResting ? -0.45 : -stride;
+
+    // Arms / Hands gesture & celebration
+    if (p.armL && p.armR) {
+      if (isCompeting || rec.rewardTimer > 0) {
+        const wave = Math.sin(t * 6.0 + rec.phase) * 0.35;
+        p.armL.rotation.z = -1.2 + wave;
+        p.armR.rotation.z = 1.2 - wave;
+        p.armL.rotation.x = 0.2;
+        p.armR.rotation.x = 0.2;
+      } else if (isWorking) {
+        p.armL.rotation.x = -0.65 + Math.sin(t * 4.2 + rec.phase) * 0.22;
+        p.armR.rotation.x = -0.65 - Math.sin(t * 4.2 + rec.phase) * 0.22;
+        p.armL.rotation.z = 0.25;
+        p.armR.rotation.z = -0.25;
+      } else {
+        p.armL.rotation.x = -stride * 0.65;
+        p.armR.rotation.x = stride * 0.65;
+        p.armL.rotation.z = 0.28;
+        p.armR.rotation.z = -0.28;
+      }
+      const hScale = 0.9 + handStr * 0.25;
+      p.armL.scale.setScalar(hScale > 1.05 ? 1.04 : 1.0);
+    }
+
+    // Head subtle curiosity & Eye blink
+    if (p.head) {
+      p.head.rotation.y = Math.sin(t * 0.9 + rec.phase) * 0.18;
+      p.head.rotation.x = isResting ? 0.15 : Math.sin(t * 1.4 + rec.phase) * 0.06;
+    }
+    rec.blinkTimer -= dt;
+    if (rec.blinkTimer < -0.14) rec.blinkTimer = 2.4 + Math.random() * 3.0;
+    const blinkScale = rec.blinkTimer < 0 ? 0.14 : 1.0;
+    if (p.eyeL) p.eyeL.scale.y = blinkScale;
+    if (p.eyeR) p.eyeR.scale.y = blinkScale;
+
+    // Ears twitch
+    const earTwitch = Math.sin(t * (2.2 + earStr * 1.4) + rec.phase) * 0.12;
+    if (p.earL) p.earL.rotation.z = -0.45 + earTwitch;
+    if (p.earR) p.earR.rotation.z = 0.45 - earTwitch;
+
+    // Mouth / Tongue speech pulse
+    if (rec.speakTimer > 0) rec.speakTimer = Math.max(0, rec.speakTimer - dt);
+    const speaking = rec.speakTimer > 0 || (state.selectedBeingId === id && whisperVoiceStateEl.textContent.includes("Speaking"));
+    if (p.mouth) {
+      const mScale = speaking || (tongueStr > 0.78 && Math.sin(t * 4.5 + rec.phase) > 0.6)
+        ? 1.0 + Math.abs(Math.sin(t * 11)) * 0.8
+        : 0.6;
+      p.mouth.scale.y = mScale;
+    }
+
+    // Orbiting 5 vital organs
+    p.organs.forEach((orb, idx) => {
+      if (!orb) return;
+      const oa = t * 1.05 + rec.phase + (idx * Math.PI * 2) / 5;
+      orb.position.set(Math.cos(oa) * 0.36, 0.44 + Math.sin(t * 2 + idx) * 0.03, Math.sin(oa) * 0.36);
+    });
+
+    // CrownHalo & Selection Ring
+    if (rec.rewardTimer > 0) rec.rewardTimer = Math.max(0, rec.rewardTimer - dt);
+    if (rec.punishTimer > 0) rec.punishTimer = Math.max(0, rec.punishTimer - dt);
+    if (p.crown) {
+      p.crown.rotation.z = t * 0.8;
+      p.crown.visible = Number(being.honor ?? 0) > 0 || rec.rewardTimer > 0 || state.selectedBeingId === id;
+    }
+    if (p.selRing?.material) {
+      const selected = state.selectedBeingId === id;
+      const hovered = state.hoveredHit?.type === "being" && state.hoveredHit?.id === id;
+      p.selRing.material.opacity = selected ? 0.85 : hovered ? 0.45 : rec.punishTimer > 0 ? 0.75 : 0.0;
+      p.selRing.material.color.set(rec.punishTimer > 0 ? "#fb8a70" : "#ffdfa3");
+    }
+
+    // Keep pickable center synced to interpolated world position
+    if (rec.group.userData.hitMeta) {
+      rec.group.userData.hitMeta.wx = rec.group.position.x;
+      rec.group.userData.hitMeta.wy = rec.group.position.y + 12;
+      rec.group.userData.hitMeta.wz = rec.group.position.z;
+    }
+  });
+
+  // Expanding 3D Ripples
   for (let i = state.ripples.length - 1; i >= 0; i -= 1) {
     const rp = state.ripples[i];
-    rp.r += 1.4;
-    rp.alpha *= 0.968;
-    const p = project3D(rp.wx, rp.wy, rp.wz + 2);
-    ctx.beginPath();
-    ctx.ellipse(p.sx, p.sy, rp.r * p.scale, rp.r * p.scale * 0.56, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = rp.color;
-    ctx.globalAlpha = Math.max(0, rp.alpha);
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    if (rp.r >= rp.maxR || rp.alpha <= 0.02) state.ripples.splice(i, 1);
-  }
-
-  // 4. Depth-sorted 3D Objects: Homes, Doors, Playground Arena, Sparks & Embodied Beings
-  const renderQueue = [];
-
-  const homes = state.universe?.world?.homes || [];
-  homes.forEach((home, idx) => {
-    const coords = resolvePlaceWorldCoords(home, home.zone || "alpha-sector", idx);
-    const d = project3D(coords.x, coords.y, coords.z).depth;
-    renderQueue.push({ depth: d, draw: () => draw3DHome(home, coords, t) });
-  });
-
-  const doors = state.universe?.world?.doors || [];
-  doors.forEach((door, idx) => {
-    let coords;
-    const za = door.zone_a || door.from_zone;
-    const zb = door.zone_b || door.to_zone;
-    if (za && zb) {
-      const a = getZoneCenter(za);
-      const b = getZoneCenter(zb);
-      coords = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 + 4 };
-    } else {
-      coords = resolvePlaceWorldCoords(door, door.zone || "hub", idx);
+    rp.r += 95 * dt;
+    rp.alpha *= Math.pow(0.25, dt);
+    rp.mesh.scale.setScalar(rp.r);
+    rp.mesh.material.opacity = Math.max(0, rp.alpha);
+    if (rp.r >= rp.maxR || rp.alpha <= 0.02) {
+      fxGroup.remove(rp.mesh);
+      rp.mesh.geometry.dispose();
+      rp.mesh.material.dispose();
+      state.ripples.splice(i, 1);
     }
-    const d = project3D(coords.x, coords.y, coords.z).depth;
-    renderQueue.push({ depth: d, draw: () => draw3DDoor(door, coords, t) });
-  });
-
-  const playgrounds = state.universe?.world?.playgrounds || [];
-  const comp = state.universe?.world?.competition;
-  const compActive = Boolean(comp && (comp.active || comp.status === "active"));
-  if (playgrounds.length) {
-    playgrounds.forEach((pg, idx) => {
-      const coords = resolvePlaceWorldCoords(pg, pg.zone || "frontier", idx);
-      const d = project3D(coords.x, coords.y, coords.z).depth;
-      renderQueue.push({ depth: d, draw: () => draw3DPlaygroundArena(pg, coords, t, compActive) });
-    });
-  } else if (state.zoneNodes.has("frontier")) {
-    const coords = resolvePlaygroundCoords();
-    const d = project3D(coords.x, coords.y, coords.z).depth;
-    renderQueue.push({ depth: d, draw: () => draw3DPlaygroundArena(null, coords, t, compActive) });
   }
 
-  // World entities (floating glowing sparks inside lands)
-  const entities = state.universe?.world?.entities || [];
-  entities.slice(0, 24).forEach((ent, idx) => {
-    const zc = getZoneCenter(ent.zone);
-    const angle = t * 0.32 + idx * 1.4;
-    const wx = zc.x + Math.cos(angle) * (zc.radius * 0.58);
-    const wy = zc.y + Math.sin(angle) * (zc.radius * 0.58);
-    const wz = zc.z + 18 + Math.sin(t * 2 + idx) * 4;
-    const p = project3D(wx, wy, wz);
-    const resolved = String(ent.state || "").toLowerCase() === "resolved";
-    const entId = ent.entity_id || ent.id || `ent-${idx}`;
-    const isEntHovered = state.hoveredHit?.type === "entity" && state.hoveredHit?.id === entId;
-    renderQueue.push({
-      depth: p.depth,
-      draw: () => {
-        ctx.beginPath();
-        ctx.arc(p.sx, p.sy, (resolved ? 2.8 : 4.5) * p.scale, 0, Math.PI * 2);
-        ctx.fillStyle = resolved ? "rgba(79, 227, 193, 0.55)" : "rgba(246, 196, 109, 0.9)";
-        ctx.fill();
-        if (isEntHovered || p.scale > 1.8) {
-          drawOutlinedText(
-            ent.title || "Thought Spark",
-            p.sx,
-            p.sy - 8 * p.scale,
-            "#ffdfa3",
-            `500 ${Math.max(9, Math.round(9.5 * p.scale))}px "Inter", system-ui, sans-serif`
-          );
-        }
-        state.hitTargets.push({
-          sx: p.sx,
-          sy: p.sy,
-          r: Math.max(14, 14 * p.scale),
-          type: "entity",
-          id: entId,
-          wx,
-          wy,
-          wz,
-          entity: ent,
-          label: ent.title || "Thought Spark",
-          story: ent.story || ent.title || "A glowing spark drifting in the sanctuary.",
-        });
-      },
-    });
-  });
-
-  // Embodied Beings (smooth 60fps 3D locomotion interpolation)
-  for (const [, anim] of state.beingsAnim.entries()) {
-    const dx = anim.targetX - anim.wx;
-    const dy = anim.targetY - anim.wy;
-    const dz = anim.targetZ - anim.wz;
-    anim.speed = Math.hypot(dx, dy);
-    anim.wx += dx * 0.036;
-    anim.wy += dy * 0.036;
-    anim.wz += dz * 0.045;
-    const d = project3D(anim.wx, anim.wy, anim.wz + 10).depth;
-    renderQueue.push({ depth: d, draw: () => drawArticulatedBeing3D(anim, t) });
-  }
-
-  renderQueue.sort((a, b) => a.depth - b.depth);
-  renderQueue.forEach((item) => item.draw());
-
-  // 5. Synaptic filaments & Reward/Punishment bursts
+  // Synaptic filaments
   for (let i = state.filaments.length - 1; i >= 0; i -= 1) {
     const fl = state.filaments[i];
-    fl.progress += 0.024;
+    fl.progress += 1.45 * dt;
     const u = Math.min(1, fl.progress);
-    const wx = fl.x1 + (fl.x2 - fl.x1) * u;
-    const wy = fl.y1 + (fl.y2 - fl.y1) * u;
-    const wz = fl.z1 + (fl.z2 - fl.z1) * u + Math.sin(u * Math.PI) * 58;
-    const p = project3D(wx, wy, wz);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(p.sx, p.sy, 4.8 * p.scale, 0, Math.PI * 2);
-    ctx.fillStyle = fl.color;
-    ctx.shadowColor = fl.color;
-    ctx.shadowBlur = 14;
-    ctx.fill();
-    ctx.restore();
-    if (fl.progress >= 1.05) state.filaments.splice(i, 1);
+    fl.curve.getPoint(u, fl.mesh.position);
+    if (fl.progress >= 1.05) {
+      fxGroup.remove(fl.mesh);
+      fl.mesh.geometry.dispose();
+      fl.mesh.material.dispose();
+      state.filaments.splice(i, 1);
+    }
   }
 
+  // Reward/Punishment bursts
   for (let i = state.fxBursts.length - 1; i >= 0; i -= 1) {
     const fb = state.fxBursts[i];
-    fb.life -= 0.016;
-    fb.wz += 0.6;
-    const p = project3D(fb.wx, fb.wy, fb.wz);
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, fb.life);
-    ctx.fillStyle = fb.kind === "reward" ? "#ffdfa3" : "#fb8a70";
-    ctx.font = `600 ${Math.round(14 * p.scale)}px "Inter", system-ui, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.fillText(fb.kind === "reward" ? "★ Honor" : "✦ Gentle Check", p.sx, p.sy);
-    ctx.restore();
-    if (fb.life <= 0) state.fxBursts.splice(i, 1);
+    fb.life -= dt * 0.9;
+    fb.mesh.position.y += 28 * dt;
+    fb.mesh.rotation.y += 3 * dt;
+    fb.mesh.material.opacity = Math.max(0, fb.life);
+    if (fb.life <= 0) {
+      fxGroup.remove(fb.mesh);
+      fb.mesh.geometry.dispose();
+      fb.mesh.material.dispose();
+      state.fxBursts.splice(i, 1);
+    }
   }
 
-  requestAnimationFrame(renderFrame);
+  renderer.render(scene, camera);
+  updateFloatingLabels(distToTarget);
 }
 
 // ---------------------------------------------------------------------------
-// Canvas Pointer Orbit / Drag / Zoom & Hit Detection
+// Raycaster Picking, Click, Double-Click & Keyboard Controls
 // ---------------------------------------------------------------------------
-const HIT_PRIORITY = {
-  being: 0,
-  entity: 1,
-  door: 2,
-  home: 3,
-  playground: 4,
-  zone: 5,
-};
+function raycastHit(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  pointerNdc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+  pointerNdc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
 
-function findHitAt(clientX, clientY) {
-  let best = null;
+  const hits = raycaster.intersectObjects(pickableRoots, true);
+  let bestMeta = null;
   let bestRank = Infinity;
   let bestDist = Infinity;
-  for (const hit of state.hitTargets) {
-    const d = Math.hypot(clientX - hit.sx, clientY - hit.sy);
-    if (d <= hit.r) {
-      const rank = HIT_PRIORITY[hit.type] ?? 9;
-      if (rank < bestRank || (rank === bestRank && d < bestDist)) {
-        bestRank = rank;
-        bestDist = d;
-        best = hit;
-      }
+
+  for (const h of hits) {
+    const meta = h.object?.userData?.hitMeta;
+    if (!meta) continue;
+    const rank = HIT_PRIORITY[meta.type] ?? 9;
+    if (rank < bestRank || (rank === bestRank && h.distance < bestDist)) {
+      bestRank = rank;
+      bestDist = h.distance;
+      bestMeta = meta;
     }
   }
-  return best;
+  return bestMeta;
 }
 
-canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
-
 canvas.addEventListener("pointerdown", (ev) => {
-  state.camera.activePointers.set(ev.pointerId, {
-    x: ev.clientX,
-    y: ev.clientY,
-    startX: ev.clientX,
-    startY: ev.clientY,
-    button: ev.button,
-  });
-  state.camera.dragging = true;
-  state.camera.dragMoved = false;
-  state.camera.lastPointerX = ev.clientX;
-  state.camera.lastPointerY = ev.clientY;
-  if (state.camera.activePointers.size === 2) {
-    const pts = [...state.camera.activePointers.values()];
-    state.camera.pinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    state.camera.pinchMid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
-  }
+  state.camera.pointerDownPos = { x: ev.clientX, y: ev.clientY, button: ev.button };
 });
 
-window.addEventListener("pointermove", (ev) => {
-  const tracked = state.camera.activePointers.get(ev.pointerId);
-  if (tracked) {
-    const prevX = tracked.x;
-    const prevY = tracked.y;
-    tracked.x = ev.clientX;
-    tracked.y = ev.clientY;
-    if (Math.hypot(ev.clientX - tracked.startX, ev.clientY - tracked.startY) > 3) {
-      state.camera.dragMoved = true;
-    }
-
-    if (state.camera.activePointers.size >= 2) {
-      const pts = [...state.camera.activePointers.values()];
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
-      if (state.camera.pinchDist && dist > 10) {
-        state.camera.targetZoom = clampZoom(state.camera.targetZoom * (dist / state.camera.pinchDist));
-        updateZoomLabel();
-      }
-      if (state.camera.pinchMid) {
-        panCameraByScreenDelta(mid.x - state.camera.pinchMid.x, mid.y - state.camera.pinchMid.y);
-      }
-      state.camera.pinchDist = dist;
-      state.camera.pinchMid = mid;
-      tooltipEl.classList.add("hidden");
-      return;
-    }
-
-    const dx = ev.clientX - prevX;
-    const dy = ev.clientY - prevY;
-    const wantsPan =
-      state.camera.dragMode === "pan" ||
-      tracked.button === 2 ||
-      tracked.button === 1 ||
-      (ev.buttons & 2) !== 0 ||
-      (ev.buttons & 4) !== 0 ||
-      ev.shiftKey;
-
-    if (wantsPan) {
-      panCameraByScreenDelta(dx, dy);
-    } else {
-      state.camera.targetYaw -= dx * 0.0065;
-      state.camera.targetPitch = Math.max(0.24, Math.min(1.26, state.camera.targetPitch + dy * 0.0055));
-    }
+canvas.addEventListener("pointermove", (ev) => {
+  if (ev.buttons !== 0) {
     tooltipEl.classList.add("hidden");
     return;
   }
-
-  if (ev.target !== canvas) {
-    state.hoveredHit = null;
-    tooltipEl.classList.add("hidden");
-    return;
-  }
-
-  const hit = findHitAt(ev.clientX, ev.clientY);
+  const hit = raycastHit(ev.clientX, ev.clientY);
   state.hoveredHit = hit;
   if (hit) {
     canvas.style.cursor = "pointer";
@@ -1913,47 +1830,26 @@ window.addEventListener("pointermove", (ev) => {
   }
 });
 
-function handlePointerRelease(ev) {
-  const wasTracked = state.camera.activePointers.has(ev.pointerId);
-  state.camera.activePointers.delete(ev.pointerId);
-  if (state.camera.activePointers.size < 2) {
-    state.camera.pinchDist = null;
-    state.camera.pinchMid = null;
-  }
-  const wasDrag = state.camera.dragMoved;
-  if (state.camera.activePointers.size === 0) {
-    state.camera.dragging = false;
-  }
-  if (wasTracked && !wasDrag && ev.target === canvas && ev.button !== 2) {
-    const hit = findHitAt(ev.clientX, ev.clientY);
+canvas.addEventListener("pointerup", (ev) => {
+  const down = state.camera.pointerDownPos;
+  state.camera.pointerDownPos = null;
+  if (!down || ev.button === 2) return;
+  if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 5) {
+    const hit = raycastHit(ev.clientX, ev.clientY);
     if (hit) {
       inspectHit(hit, { macro: false });
     }
   }
-}
-
-window.addEventListener("pointerup", handlePointerRelease);
-window.addEventListener("pointercancel", handlePointerRelease);
+});
 
 canvas.addEventListener("dblclick", (ev) => {
-  const hit = findHitAt(ev.clientX, ev.clientY);
+  const hit = raycastHit(ev.clientX, ev.clientY);
   if (hit) {
     inspectHit(hit, { macro: true });
   } else {
     resetOverview();
   }
 });
-
-canvas.addEventListener(
-  "wheel",
-  (ev) => {
-    ev.preventDefault();
-    const factor = Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.012 : 0.0022));
-    state.camera.targetZoom = clampZoom(state.camera.targetZoom * factor);
-    updateZoomLabel();
-  },
-  { passive: false }
-);
 
 // ---------------------------------------------------------------------------
 // UI Rendering: Narrative, Beings Strip, Vitality, Anatomy & Tapestry
@@ -2413,15 +2309,22 @@ function updateZoneDropdown(zones) {
 }
 
 function applyDaylightSky(daylight) {
-  if (!nebulaEl || daylight == null || Number.isNaN(Number(daylight))) return;
+  if (daylight == null || Number.isNaN(Number(daylight))) return;
   const d = Math.max(0, Math.min(1, Number(daylight)));
-  // Smooth blend between twilight (#050814), dawn warmth (#14112b), and radiant starlight (#0c1836)
   const dawnMix = Math.sin(d * Math.PI);
-  const topR = Math.round(5 + dawnMix * 16);
-  const topG = Math.round(8 + d * 12 + dawnMix * 6);
-  const topB = Math.round(20 + d * 24);
-  nebulaEl.style.background = `radial-gradient(circle at 50% 42%, rgb(${topR + 8}, ${topG + 12}, ${topB + 28}) 0%, rgb(${topR}, ${topG}, ${topB}) 74%)`;
-  nebulaEl.style.opacity = String((0.88 + dawnMix * 0.12).toFixed(2));
+
+  hemiLight.intensity = 0.78 + d * 0.45;
+  sunLight.intensity = 1.45 + d * 0.75;
+  sunLight.color.setRGB(1.0, 0.88 + d * 0.08, 0.72 + d * 0.22);
+  renderer.toneMappingExposure = 1.05 + d * 0.18;
+
+  if (nebulaEl) {
+    const topR = Math.round(5 + dawnMix * 16);
+    const topG = Math.round(8 + d * 12 + dawnMix * 6);
+    const topB = Math.round(20 + d * 24);
+    nebulaEl.style.background = `radial-gradient(circle at 50% 42%, rgb(${topR + 8}, ${topG + 12}, ${topB + 28}) 0%, rgb(${topR}, ${topG}, ${topB}) 74%)`;
+    nebulaEl.style.opacity = String((0.88 + dawnMix * 0.12).toFixed(2));
+  }
 }
 
 function renderCompetitionBanner(world) {
@@ -2633,7 +2536,7 @@ function openPlaceInspector(hit) {
       chip.addEventListener("click", () => {
         const a = getZoneCenter(d.zone_a);
         const b = getZoneCenter(d.zone_b);
-        inspectHit({ type: "door", door: d, wx: (a.x + b.x) * 0.5, wy: (a.y + b.y) * 0.5, wz: (a.z + b.z) * 0.5 + 4 });
+        inspectHit({ type: "door", door: d, wx: (a.x + b.x) * 0.5, wy: (a.y + b.y) * 0.5 + 8, wz: (a.z + b.z) * 0.5 });
       });
       placeChildrenEl.appendChild(chip);
     });
@@ -2712,24 +2615,6 @@ async function toggleDoor(door) {
   }
 }
 
-function focusHomeResident(home) {
-  if (!home) return;
-  const beings = state.universe?.beings || [];
-  const residents = Array.isArray(home.residents) && home.residents.length
-    ? beings.filter((b) => home.residents.includes(b.id))
-    : beings.filter((b) => b.home?.id === home.id || b.zone === home.zone);
-
-  triggerRipple(home.zone || "hub", "#f6c46d", 1.1);
-  if (residents.length) {
-    const chosen = residents[state.homeCycleIdx % residents.length];
-    state.homeCycleIdx += 1;
-    sparkFeedbackEl.textContent = `Visiting ${chosen.name} inside ${home.name || "Home"}.`;
-    selectBeing(chosen.id, { speak: true });
-  } else {
-    sparkFeedbackEl.textContent = `${home.name || "Cozy Home"} glows quietly, waiting for companions to rest.`;
-  }
-}
-
 async function triggerTrialPulse(customTitle = "Starlight Harmony Trial") {
   sparkFeedbackEl.textContent = "Opening a Playground Trial in Starlight Arena…";
   triggerRipple("playground", "#f6c46d", 1.45);
@@ -2780,11 +2665,11 @@ async function selectBeing(beingId, { speak = false, minZoom = 2.4 } = {}) {
   sanctuaryHudEl?.classList.add("drawer-open");
   playHarmonicChime("select");
 
-  const anim = state.beingsAnim.get(beingId);
-  if (anim) {
-    anim.speakTimer = 2.4;
-    triggerRipple(anim.being.zone || "hub", "#f6c46d", 0.9);
-    focusWorldPoint(anim.wx, anim.wy, anim.wz + 8, minZoom, "follow");
+  const bRec = state.beingObjects.get(beingId);
+  if (bRec) {
+    bRec.speakTimer = 2.4;
+    triggerRipple(bRec.being.zone || "hub", "#f6c46d", 0.9);
+    focusWorldPoint(bRec.group.position.x, bRec.group.position.y + 12, bRec.group.position.z, minZoom, "follow");
   }
   renderBeingsStrip(state.universe?.beings || []);
   renderBeingDrawer();
@@ -2803,9 +2688,10 @@ async function refreshUniverse() {
     const firstLoad = !state.universe;
     state.universe = data;
 
-    syncZoneNodes();
+    rebuildWorldScene(data);
     if (firstLoad) {
       updateZoneDropdown(data.world?.zones || []);
+      setCameraMode("iso");
     }
 
     const tick = data.world?.tick ?? 0;
@@ -2847,7 +2733,6 @@ async function refreshUniverse() {
     state.lastTick = tick;
 
     applyDaylightSky(data.world?.daylight);
-    syncBeingsAnimationState(beings);
     renderBeingsStrip(beings);
     renderHostVitality(data.machine);
     renderCompetitionBanner(data.world);
@@ -2857,8 +2742,8 @@ async function refreshUniverse() {
       renderBeingDrawer();
       fetchBeingWorld(state.selectedBeingId);
     }
-  } catch {
-    // Keep existing frame gracefully
+  } catch (err) {
+    console.error("Observatory sync:", err);
   }
 }
 
@@ -2870,29 +2755,24 @@ camArenaBtn.addEventListener("click", () => setCameraMode("arena"));
 camFollowBtn.addEventListener("click", () => setCameraMode("follow"));
 camDragModeBtn.addEventListener("click", () => {
   state.camera.dragMode = state.camera.dragMode === "orbit" ? "pan" : "orbit";
-  camDragModeBtn.textContent = state.camera.dragMode === "orbit" ? "Orbit" : "Pan";
-  camDragModeBtn.classList.toggle("active", state.camera.dragMode === "pan");
-  canvas.style.cursor = state.camera.dragMode === "pan" ? "move" : "grab";
+  const isPan = state.camera.dragMode === "pan";
+  camDragModeBtn.textContent = isPan ? "Pan" : "Orbit";
+  camDragModeBtn.classList.toggle("active", isPan);
+  controls.mouseButtons.LEFT = isPan ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+  controls.touches.ONE = isPan ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  canvas.style.cursor = isPan ? "move" : "grab";
 });
 camZoomLevelBtn.addEventListener("click", () => resetOverview());
-camZoomInBtn.addEventListener("click", () => {
-  state.camera.targetZoom = clampZoom(state.camera.targetZoom * 1.28);
-  updateZoomLabel();
-});
-camZoomOutBtn.addEventListener("click", () => {
-  state.camera.targetZoom = clampZoom(state.camera.targetZoom / 1.28);
-  updateZoomLabel();
-});
+camZoomInBtn.addEventListener("click", () => setZoomFactor(currentZoomFactor() * 1.28));
+camZoomOutBtn.addEventListener("click", () => setZoomFactor(currentZoomFactor() / 1.28));
 
 window.addEventListener("keydown", (ev) => {
   const tag = document.activeElement?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
   if (ev.key === "=" || ev.key === "+") {
-    state.camera.targetZoom = clampZoom(state.camera.targetZoom * 1.28);
-    updateZoomLabel();
+    setZoomFactor(currentZoomFactor() * 1.28);
   } else if (ev.key === "-" || ev.key === "_") {
-    state.camera.targetZoom = clampZoom(state.camera.targetZoom / 1.28);
-    updateZoomLabel();
+    setZoomFactor(currentZoomFactor() / 1.28);
   } else if (ev.key === "0") {
     resetOverview();
   } else if (ev.key === "Escape") {
@@ -3004,9 +2884,9 @@ placeCloseBtn.addEventListener("click", () => {
 });
 
 beingCloseupBtn.addEventListener("click", () => {
-  const anim = state.beingsAnim.get(state.selectedBeingId);
-  if (anim) {
-    focusWorldPoint(anim.wx, anim.wy, anim.wz + 8, 4.0, "follow");
+  const bRec = state.beingObjects.get(state.selectedBeingId);
+  if (bRec) {
+    focusWorldPoint(bRec.group.position.x, bRec.group.position.y + 12, bRec.group.position.z, 4.0, "follow");
   }
 });
 beingOverviewBtn.addEventListener("click", resetOverview);
@@ -3026,8 +2906,8 @@ drawerCloseBtn.addEventListener("click", () => {
 
 hearBeingBtn.addEventListener("click", () => {
   const being = (state.universe?.beings || []).find((b) => b.id === state.selectedBeingId);
-  const anim = state.beingsAnim.get(state.selectedBeingId);
-  if (anim) anim.speakTimer = 3.0;
+  const bRec = state.beingObjects.get(state.selectedBeingId);
+  if (bRec) bRec.speakTimer = 3.0;
   const fallback = being
     ? `I am ${being.name}, ${being.mood_phrase || "keeping quiet watch"} in ${prettifyZone(being.zone)}. My calling is ${being.soul?.calling || "steward"}.`
     : "I am listening within the sanctuary.";
@@ -3134,15 +3014,15 @@ startTrialBtn.addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
-initStars();
-resizeCanvas();
-window.addEventListener("resize", resizeCanvas);
+resizeRenderer();
+window.addEventListener("resize", resizeRenderer);
 if ("speechSynthesis" in window) {
   populateVoices();
   window.speechSynthesis.onvoiceschanged = populateVoices;
 }
 syncVoiceUI();
 updateZoomLabel();
+loadAllAssets();
 refreshUniverse();
 setInterval(refreshUniverse, POLL_INTERVAL_MS);
-requestAnimationFrame(renderFrame);
+requestAnimationFrame(animate);

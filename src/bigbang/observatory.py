@@ -2161,12 +2161,17 @@ def make_observatory_server(
                 self._send_json(404, {"ok": False, "error": "Resource not found"})
                 return
             ctype, _ = mimetypes.guess_type(str(target))
-            if target.suffix == ".js":
-                ctype = "application/javascript; charset=utf-8"
-            elif target.suffix == ".css":
-                ctype = "text/css; charset=utf-8"
-            elif target.suffix == ".html":
-                ctype = "text/html; charset=utf-8"
+            suffix = target.suffix.lower()
+            explicit_types = {
+                ".js": "application/javascript; charset=utf-8",
+                ".mjs": "application/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".html": "text/html; charset=utf-8",
+                ".glb": "model/gltf-binary",
+                ".gltf": "model/gltf+json; charset=utf-8",
+            }
+            if suffix in explicit_types:
+                ctype = explicit_types[suffix]
             elif not ctype:
                 ctype = "application/octet-stream"
             self._send_bytes(200, ctype, target.read_bytes())

@@ -130,6 +130,49 @@ body {
   cursor: grabbing;
 }
 
+.world-labels {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.world-label-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -100%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(5, 8, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(244, 247, 251, 0.94);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  transition: opacity 0.2s ease;
+}
+
+.world-label-tag.is-land {
+  font-weight: 600;
+  font-size: 12px;
+  background: rgba(8, 12, 28, 0.78);
+  border-color: rgba(96, 217, 246, 0.22);
+}
+
+.world-label-tag.is-selected {
+  color: var(--soul-gold);
+  border-color: rgba(255, 223, 163, 0.55);
+}
+
+.world-label-tag.is-sub {
+  font-size: 10px;
+  color: var(--soul-gold);
+  opacity: 0.9;
+}
+
 .canvas-tooltip {
   position: fixed;
   z-index: 14;
@@ -1013,13 +1056,13 @@ body {
   z-index: 22;
   display: flex;
   flex-direction: column;
-  animation: slideDrawerIn 0.35s var(--ease-organic);
+  animation: slideDrawerIn 0.24s var(--ease-organic);
 }
 
 @keyframes slideDrawerIn {
   from {
     opacity: 0;
-    transform: translateX(24px);
+    transform: translateX(14px);
   }
   to {
     opacity: 1;
@@ -1670,6 +1713,18 @@ body {
     width: auto;
     max-height: calc(100dvh - 96px);
     padding: 16px 16px 14px;
+    animation: slideDrawerUp 0.22s var(--ease-organic);
+  }
+
+  @keyframes slideDrawerUp {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 
   .whisper-card {

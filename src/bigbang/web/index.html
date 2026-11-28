@@ -10,6 +10,14 @@
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3CradialGradient id='g' cx='40%25' cy='35%25'%3E%3Cstop offset='0%25' stop-color='%23ffdfa3'/%3E%3Cstop offset='50%25' stop-color='%234fe3c1'/%3E%3Cstop offset='100%25' stop-color='%23050814'/%3E%3C/radialGradient%3E%3Ccircle cx='32' cy='32' r='28' fill='url(%23g)'/%3E%3C/svg%3E"
   />
   <link rel="stylesheet" href="/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/three.module.js",
+        "three/addons/": "/vendor/three/addons/"
+      }
+    }
+  </script>
 </head>
 <body>
   <!-- Animated atmospheric nebula backdrop -->
@@ -19,8 +27,11 @@
     <div class="nebula-cloud nebula-c"></div>
   </div>
 
-  <!-- Full-viewport 60fps interactive 3D living biosphere canvas -->
-  <canvas id="biosphere-canvas" aria-label="Interactive 3D Living Biosphere Sanctuary"></canvas>
+  <!-- Full-viewport 60fps Three.js WebGL 3D living biosphere canvas -->
+  <canvas id="biosphere-canvas" aria-label="Interactive Three.js 3D Living Biosphere Sanctuary"></canvas>
+
+  <!-- Floating 3D-projected labels layer -->
+  <div id="world-labels" class="world-labels" aria-hidden="true"></div>
 
   <!-- Floating hover tooltip for organisms & places -->
   <div id="canvas-tooltip" class="canvas-tooltip hidden" role="status" aria-live="polite"></div>
