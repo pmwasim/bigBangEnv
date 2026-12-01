@@ -122,6 +122,17 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_train(args: argparse.Namespace) -> int:
+    from .training import run_training_epoch
+
+    report = run_training_epoch(role=args.role, epochs=args.epochs, seed=args.seed)
+    _print(report)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2, default=str)
+    return 0 if report["passed"] else 1
+
+
 def cmd_probe(args: argparse.Namespace) -> int:
     from .apps.sensors import collect_host_snapshot, emit_probe_files, snapshot_to_signals
 
@@ -294,6 +305,13 @@ def build_parser() -> argparse.ArgumentParser:
     evo.add_argument("--population", type=int, default=3)
     evo.add_argument("--seed", type=int, default=42)
     evo.set_defaults(func=cmd_evolve)
+
+    tr_cmd = sub.add_parser("train", help="run agentic multi-step training epochs with evolutionary coaching")
+    tr_cmd.add_argument("--role", default="general")
+    tr_cmd.add_argument("--epochs", type=int, default=2)
+    tr_cmd.add_argument("--seed", type=int, default=42)
+    tr_cmd.add_argument("--out", help="optional JSON output path")
+    tr_cmd.set_defaults(func=cmd_train)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")
