@@ -198,8 +198,10 @@ const playgroundCloseBtn = document.getElementById("playground-close-btn");
 const podiumTitleEl = document.getElementById("podium-title");
 const podiumStoryEl = document.getElementById("podium-story");
 const podiumRunTrialBtn = document.getElementById("podium-run-trial-btn");
+const podiumBreedBtn = document.getElementById("podium-breed-btn");
 const podiumCloseupBtn = document.getElementById("podium-closeup-btn");
 const podiumOverviewBtn = document.getElementById("podium-overview-btn");
+const podiumLineageNoteEl = document.getElementById("podium-lineage-note");
 const podiumCountdownEl = document.getElementById("podium-countdown");
 const playgroundPodiumEl = document.getElementById("playground-podium");
 const playgroundRewardsListEl = document.getElementById("playground-rewards-list");
@@ -2602,6 +2604,36 @@ function renderPlaygroundPopover() {
     podiumCountdownEl.textContent = isActive ? "Trial Live" : "Open Stage";
   }
 
+  if (podiumLineageNoteEl) {
+    const offspringList = Array.isArray(world.offspring) ? world.offspring : [];
+    const lineageEvents = Array.isArray(world.lineage_events) ? world.lineage_events : [];
+    const offspringCount = offspringList.length || (typeof world.offspring === "number" ? world.offspring : 0);
+    const latestEvt = lineageEvents.length ? lineageEvents[lineageEvents.length - 1] : null;
+    if (offspringCount > 0 || latestEvt) {
+      let latestText = "";
+      if (typeof latestEvt === "string") {
+        latestText = latestEvt;
+      } else if (latestEvt && typeof latestEvt === "object") {
+        const parents = Array.isArray(latestEvt.parents)
+          ? latestEvt.parents.join(" × ")
+          : [latestEvt.parent_a, latestEvt.parent_b].filter(Boolean).join(" × ");
+        latestText =
+          latestEvt.sentence ||
+          latestEvt.story ||
+          [latestEvt.child_id, parents ? `from ${parents}` : "", latestEvt.generation ? `Gen ${latestEvt.generation}` : ""]
+            .filter(Boolean)
+            .join(" · ");
+      }
+      const parts = [];
+      if (offspringCount > 0) parts.push(`${offspringCount} dynamic offspring`);
+      if (latestText) parts.push(`Latest lineage: ${latestText}`);
+      podiumLineageNoteEl.textContent = parts.join(" · ");
+      podiumLineageNoteEl.classList.remove("hidden");
+    } else {
+      podiumLineageNoteEl.classList.add("hidden");
+    }
+  }
+
   clearEl(playgroundPodiumEl);
   const board = (comp?.podium && comp.podium.length ? comp.podium : comp?.leaderboard) || [];
   if (!board.length) {
@@ -2882,6 +2914,42 @@ async function triggerTrialPulse(customTitle = "Starlight Harmony Trial") {
   }
 }
 
+async function triggerBreedPulse() {
+  if (podiumLineageNoteEl) {
+    podiumLineageNoteEl.textContent = "Weaving champion traits into a new generation…";
+    podiumLineageNoteEl.classList.remove("hidden");
+  }
+  triggerRipple("playground", "#a78bfa", 1.45);
+  triggerFilament("hub", "playground", "#ffdfa3");
+  playHarmonicChime("reward");
+
+  try {
+    const res = await fetch("/api/pulse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zone: "playground", spark: "Breed sanctuary champions", kind: "breed" }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.ok === false) throw new Error(result.error || "Breeding paused");
+    const msg = result.acknowledgment || result.story || "A new offspring joined the living sanctuary!";
+    if (podiumLineageNoteEl) {
+      podiumLineageNoteEl.textContent = msg;
+      podiumLineageNoteEl.classList.remove("hidden");
+    }
+    sparkFeedbackEl.textContent = msg;
+    if (state.speechEnabled && (result.spoken_reply || result.spoken)) {
+      speakText(result.spoken_reply || result.spoken);
+    }
+    await refreshUniverse();
+  } catch (err) {
+    const errMsg = err?.message || "Could not breed champions right now.";
+    if (podiumLineageNoteEl) {
+      podiumLineageNoteEl.textContent = errMsg;
+      podiumLineageNoteEl.classList.remove("hidden");
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // API Synchronization
 // ---------------------------------------------------------------------------
@@ -3120,6 +3188,9 @@ playgroundCloseBtn.addEventListener("click", () => {
 });
 
 podiumRunTrialBtn.addEventListener("click", () => triggerTrialPulse("Starlight Harmony Trial"));
+if (podiumBreedBtn) {
+  podiumBreedBtn.addEventListener("click", () => triggerBreedPulse());
+}
 podiumCloseupBtn.addEventListener("click", () => {
   const pg = resolvePlaygroundCoords();
   focusWorldPoint(pg.x, pg.y, pg.z, 3.6, "arena");
@@ -3220,15 +3291,18 @@ evolveTraitsBtn.addEventListener("click", async () => {
 
 sparkForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const message = sparkInputEl.value.trim();
+  const rawMessage = sparkInputEl.value.trim();
   const zone = sparkZoneEl.value || "hub";
   const kind = sparkKindEl?.value || "curiosity";
+  const message = rawMessage || (kind === "train" ? `Agentic training problem in ${prettifyZone(zone)}` : "");
   if (!message) {
     sparkFeedbackEl.textContent = "Whisper a few words first to send a spark.";
     return;
   }
-  sparkFeedbackEl.textContent = "Sending your spark across the 3D sanctuary…";
-  triggerRipple(zone, kind === "incident" ? "#fb8a70" : "#f6c46d", 1.35);
+  sparkFeedbackEl.textContent = kind === "train"
+    ? `Sending agentic training challenge into ${prettifyZone(zone)}…`
+    : "Sending your spark across the 3D sanctuary…";
+  triggerRipple(zone, kind === "incident" ? "#fb8a70" : kind === "train" ? "#60d9f6" : "#f6c46d", 1.35);
   triggerFilament("hub", zone, "#ffdfa3");
   playHarmonicChime("spark");
 

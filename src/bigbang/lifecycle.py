@@ -100,6 +100,20 @@ def mutate_character(char: Character, *, seed_text: str) -> Character:
     )
 
 
+def crossover_characters(a: Character, b: Character, *, seed_text: str) -> Character:
+    """Blend and deterministically mutate two parent Characters within safe bounds."""
+    def _mix(name: str, va: float, vb: float, low: float, span: float) -> float:
+        mid = (va + vb) * 0.5
+        return round(max(low, min(0.98, mid + _bounded_delta(seed_text, name, span))), 3)
+
+    return Character(
+        caution=_mix("caution", a.caution, b.caution, 0.15, 0.05),
+        curiosity=_mix("curiosity", a.curiosity, b.curiosity, 0.15, 0.07),
+        diligence=_mix("diligence", a.diligence, b.diligence, 0.25, 0.05),
+        altruism=_mix("altruism", a.altruism, b.altruism, 0.20, 0.05),
+    )
+
+
 class LifecycleCell(Cell):
     """Biological clock cell managing aging, senescence, stress adaptation, death, and reproduction."""
 
@@ -132,7 +146,61 @@ class LifecycleCell(Cell):
             default_lifespan=self.max_lifespan,
         )
 
-    def _apply_adaptive_mutation(self, verifier_mem: dict[str, Any], state: LifecycleState, tick: int, reason: str) -> None:
+    def _rewire_live_cells(
+        self,
+        kernel: Any,
+        verifier_mem: dict[str, Any],
+        state: LifecycleState,
+        seed_text: str,
+    ) -> None:
+        """Mutate & persist Genome params and rewire live memory.myelin + deliberation.cortex cells."""
+        myelin = kernel.cells.get("memory.myelin") if kernel is not None else None
+        cortex = kernel.cells.get("deliberation.cortex") if kernel is not None else None
+
+        existing = verifier_mem.get("genome") if isinstance(verifier_mem.get("genome"), dict) else {}
+        cur_sup = int(existing.get("myelin_min_support", getattr(myelin, "min_support", 5)))
+        cur_span = int(existing.get("myelin_min_span", getattr(myelin, "min_tick_span", 5)))
+        cur_sh = int(existing.get("myelin_shadow_needed", getattr(myelin, "shadow_needed", 3)))
+        cur_tools = int(existing.get("max_tool_steps", getattr(cortex, "max_tool_steps", 4)))
+
+        def _shift(tag: str, val: int, low: int, high: int) -> int:
+            raw_d = _bounded_delta(seed_text, tag, 1.49)
+            step = 1 if raw_d >= 0.35 else (-1 if raw_d <= -0.35 else 0)
+            if step == 0 and tag == "tools":
+                step = 1 if val < high else -1
+            return max(low, min(high, val + step))
+
+        new_sup = _shift("sup", cur_sup, 2, 8)
+        new_span = _shift("span", cur_span, 2, 8)
+        new_sh = _shift("sh", cur_sh, 2, 5)
+        new_tools = _shift("tools", cur_tools, 2, 6)
+
+        verifier_mem["genome"] = {
+            "identity": f"{state.lineage_root}-g{state.generation}",
+            "role": self.role,
+            "generation": state.generation,
+            "myelin_min_support": new_sup,
+            "myelin_min_span": new_span,
+            "myelin_shadow_needed": new_sh,
+            "max_tool_steps": new_tools,
+            "max_lifespan": state.max_lifespan,
+        }
+        if myelin is not None:
+            myelin.min_support = new_sup
+            myelin.min_tick_span = new_span
+            myelin.shadow_needed = new_sh
+        if cortex is not None and hasattr(cortex, "max_tool_steps"):
+            cortex.max_tool_steps = new_tools
+
+    def _apply_adaptive_mutation(
+        self,
+        verifier_mem: dict[str, Any],
+        state: LifecycleState,
+        tick: int,
+        reason: str,
+        *,
+        kernel: Any = None,
+    ) -> None:
         seed_text = f"{state.lineage_root}:g{state.generation}:m{state.mutations_count}:{tick}:{reason}"
         char = Character.from_dict(verifier_mem.get("character") or Character.for_role(self.role).to_dict())
         mutated_char = mutate_character(char, seed_text=seed_text)
@@ -144,6 +212,7 @@ class LifecycleCell(Cell):
 
         state.mutations_count += 1
         state.last_mutation_tick = tick
+        self._rewire_live_cells(kernel, verifier_mem, state, seed_text)
         self.memory["stress_mutations"] = int(self.memory.get("stress_mutations", 0)) + 1
 
     def _reproduce_offspring(self, ctx: Context, verifier_mem: dict[str, Any], state: LifecycleState, cause: str) -> None:
@@ -167,7 +236,7 @@ class LifecycleCell(Cell):
             min(1200, state.max_lifespan + int(_bounded_delta(f"{state.lineage_root}:{state.generation}", "life", 40.0))),
         )
         state.stage = "juvenile"
-        self._apply_adaptive_mutation(verifier_mem, state, ctx.tick, cause)
+        self._apply_adaptive_mutation(verifier_mem, state, ctx.tick, cause, kernel=ctx._kernel)
         self.memory["reproductions"] = int(self.memory.get("reproductions", 0)) + 1
 
         # Replenish juvenile vitality across budgets while leaving Trust / Genome invariants untouched
@@ -175,10 +244,17 @@ class LifecycleCell(Cell):
             b.spent = round(min(b.spent, b.capacity * 0.1), 4)
             b.entropy = round(b.entropy * 0.25, 4)
 
-    def force_evolve(self, verifier_mem: dict[str, Any], tick: int, *, reason: str = "external_evolution") -> LifecycleState:
+    def force_evolve(
+        self,
+        verifier_mem: dict[str, Any],
+        tick: int,
+        *,
+        reason: str = "external_evolution",
+        kernel: Any = None,
+    ) -> LifecycleState:
         """Apply an explicit adaptive mutation step (used by Observatory evolve pulses)."""
         state = self._read_state(verifier_mem)
-        self._apply_adaptive_mutation(verifier_mem, state, tick, reason)
+        self._apply_adaptive_mutation(verifier_mem, state, tick, reason, kernel=kernel)
         verifier_mem["lifecycle"] = state.to_dict()
         return state
 
@@ -214,7 +290,7 @@ class LifecycleCell(Cell):
         # Stress-induced adaptive mutation (bounded by cooldown of 10 ticks)
         under_stress = tox >= 0.28 or state.fitness_ema < 0.45 or stress_h >= 0.65
         if under_stress and (ctx.tick - state.last_mutation_tick) >= 10:
-            self._apply_adaptive_mutation(vmem, state, ctx.tick, "stress_adaptation")
+            self._apply_adaptive_mutation(vmem, state, ctx.tick, "stress_adaptation", kernel=ctx._kernel)
 
         # Death & reproduction check
         death_cause: str | None = None
@@ -234,4 +310,4 @@ class LifecycleCell(Cell):
         vmem["lifecycle"] = state.to_dict()
 
 
-__all__ = ["LifecycleCell", "LifecycleState", "STAGES", "mutate_character"]
+__all__ = ["LifecycleCell", "LifecycleState", "STAGES", "crossover_characters", "mutate_character"]

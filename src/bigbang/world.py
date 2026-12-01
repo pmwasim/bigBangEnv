@@ -357,6 +357,9 @@ class SharedWorld:
         self.competition: dict[str, Any] | None = None
         self.rewards_log: list[dict[str, Any]] = []
         self.weather: str = "serene"
+        self.max_population: int = 14
+        self.offspring: list[dict[str, Any]] = []
+        self.lineage_events: list[dict[str, Any]] = []
         if self.state_path and self.state_path.exists():
             self._load_unlocked(json.loads(self.state_path.read_text(encoding="utf-8")))
 
@@ -407,6 +410,9 @@ class SharedWorld:
         self.rewards_log = list(data.get("rewards_log", []))[-100:]
         w_val = str(data.get("weather", "serene"))
         self.weather = w_val if w_val in WEATHER_CYCLE else "serene"
+        self.max_population = max(4, int(data.get("max_population", 14)))
+        self.offspring = list(data.get("offspring", []))[-64:]
+        self.lineage_events = list(data.get("lineage_events", []))[-64:]
 
     def to_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -414,6 +420,9 @@ class SharedWorld:
                 "tick": self.tick,
                 "next_seq": self._next_seq,
                 "weather": self.weather,
+                "max_population": self.max_population,
+                "offspring": list(self.offspring[-64:]),
+                "lineage_events": list(self.lineage_events[-64:]),
                 "zones": {k: z.to_dict() for k, z in sorted(self.zones.items())},
                 "bodies": {k: dict(v) for k, v in sorted(self.bodies.items())},
                 "entities": {k: e.to_dict() for k, e in sorted(self.entities.items())},
@@ -456,6 +465,10 @@ class SharedWorld:
                 "walk_state": str(existing.get("walk_state", "walking_path")),
                 "last_move_tick": int(existing.get("last_move_tick", self.tick)),
                 "last_from_zone": existing.get("last_from_zone"),
+                "is_offspring": bool(existing.get("is_offspring", False)),
+                "generation": int(existing.get("generation", 1)),
+                "parent_a": existing.get("parent_a"),
+                "parent_b": existing.get("parent_b"),
             }
             self.bodies[body_id] = rec
             self._log("enter", body=body_id, zone=rec["zone"], role=role)
@@ -736,6 +749,215 @@ class SharedWorld:
             self.save()
             return {"ok": True, "body": dict(body), "entry": entry, "guarded_door": guarded_door}
 
+    def _cull_weakest_unlocked(self, *, keep_ids: set[str] | None = None, force: bool = False) -> list[str]:
+        keep = keep_ids or set()
+        culled: list[str] = []
+        while len(self.bodies) >= self.max_population or (force and not culled):
+            dynamic = [
+                (bid, b)
+                for bid, b in self.bodies.items()
+                if bid not in keep and b.get("is_offspring")
+            ]
+            pool = dynamic if dynamic else [
+                (bid, b) for bid, b in self.bodies.items() if bid not in keep
+            ]
+            if not pool:
+                break
+            weakest_id, weakest_body = min(
+                pool,
+                key=lambda kv: (
+                    float(kv[1].get("honor", 0))
+                    + float(kv[1].get("actions_completed", 0)) * 0.5
+                    + float(kv[1].get("energy_harvested", 0.0)) * 0.01
+                    - float(kv[1].get("punishments", 0)) * 1.5,
+                    int(kv[1].get("entered_tick", 0)),
+                    kv[0],
+                ),
+            )
+            self.bodies.pop(weakest_id, None)
+            for rec in self.offspring:
+                if rec.get("child_id") == weakest_id:
+                    rec["alive"] = False
+                    rec["culled_tick"] = self.tick
+            ev = {
+                "tick": self.tick,
+                "event": "offspring_culled",
+                "child_id": weakest_id,
+                "zone": weakest_body.get("zone", "hub"),
+                "generation": int(weakest_body.get("generation", 1)),
+                "summary": f"{weakest_id} returned gently to the sanctuary horizon to keep habitat balance.",
+            }
+            self.lineage_events.append(ev)
+            if len(self.lineage_events) > 64:
+                del self.lineage_events[:-64]
+            self._log("offspring_culled", body=weakest_id, zone=weakest_body.get("zone", "hub"))
+            culled.append(weakest_id)
+            if force:
+                break
+        return culled
+
+    def cull_weakest_offspring(self, *, force: bool = False) -> list[str]:
+        """Cull weakest/exhausted dynamic offspring when at population cap (or when forced)."""
+        with self._lock:
+            culled = self._cull_weakest_unlocked(force=force)
+            if culled:
+                self.save()
+            return culled
+
+    def _breed_offspring_unlocked(
+        self,
+        parent_a_id: str | None = None,
+        parent_b_id: str | None = None,
+        *,
+        zone: str = "hub",
+    ) -> dict[str, Any]:
+        if len(self.bodies) < 2:
+            return {"ok": False, "reason": "insufficient_parents"}
+        if not parent_a_id or parent_a_id not in self.bodies or not parent_b_id or parent_b_id not in self.bodies or parent_a_id == parent_b_id:
+            if self.competition and self.competition.get("scores"):
+                ranked_ids = [
+                    bid for bid, _ in sorted(self.competition["scores"].items(), key=lambda kv: (-float(kv[1]), kv[0]))
+                    if bid in self.bodies
+                ]
+            else:
+                ranked_ids = [
+                    bid
+                    for bid, _ in sorted(
+                        self.bodies.items(),
+                        key=lambda kv: (
+                            -(int(kv[1].get("honor", 0)) + int(kv[1].get("actions_completed", 0)) * 0.25),
+                            kv[0],
+                        ),
+                    )
+                ]
+            if len(ranked_ids) < 2:
+                ranked_ids = sorted(self.bodies.keys())
+            pa_id = parent_a_id if parent_a_id in self.bodies else ranked_ids[0]
+            pb_id = next((bid for bid in ranked_ids if bid != pa_id), ranked_ids[1])
+            if parent_b_id in self.bodies and parent_b_id != pa_id:
+                pb_id = parent_b_id
+        else:
+            pa_id, pb_id = parent_a_id, parent_b_id
+
+        zname = zone if zone in self.zones else str(self.bodies[pa_id].get("zone", "hub"))
+        if zname not in self.zones:
+            zname = "hub"
+
+        culled: list[str] = []
+        if len(self.bodies) >= self.max_population:
+            culled = self._cull_weakest_unlocked(keep_ids={pa_id, pb_id})
+
+        pa = self.bodies[pa_id]
+        pb = self.bodies[pb_id]
+        gen = max(int(pa.get("generation", 1)), int(pb.get("generation", 1))) + 1
+        seq = self._next_seq
+        self._next_seq += 1
+        child_id = f"bb-child-g{gen}-{seq}"
+        child_role = str(pa.get("role", "general"))
+        home_meta = _HOME_META.get(zname, ("home-hub", "Hearthstone Cottage", (-48.0, -36.0, 14.0)))
+        self.bodies[child_id] = {
+            "body_id": child_id,
+            "role": child_role,
+            "zone": zname,
+            "entered_tick": self.tick,
+            "last_seen_tick": self.tick,
+            "energy_harvested": 0.0,
+            "actions_completed": 0,
+            "honor": 1,
+            "rewards": 0,
+            "punishments": 0,
+            "penance_ticks": 0,
+            "home": home_meta[0],
+            "walk_state": "exploring",
+            "last_move_tick": self.tick,
+            "last_from_zone": None,
+            "is_offspring": True,
+            "generation": gen,
+            "parent_a": pa_id,
+            "parent_b": pb_id,
+        }
+        entry = {
+            "child_id": child_id,
+            "role": child_role,
+            "generation": gen,
+            "parent_a": pa_id,
+            "parent_b": pb_id,
+            "parents": [pa_id, pb_id],
+            "zone": zname,
+            "born_tick": self.tick,
+            "alive": True,
+        }
+        self.offspring.append(entry)
+        if len(self.offspring) > 64:
+            del self.offspring[:-64]
+        lin_ev = {
+            "tick": self.tick,
+            "event": "offspring_born",
+            "child_id": child_id,
+            "parents": [pa_id, pb_id],
+            "generation": gen,
+            "zone": zname,
+            "summary": f"{child_id} (Gen {gen}) emerged from {pa_id} and {pb_id} in {zname}.",
+        }
+        self.lineage_events.append(lin_ev)
+        if len(self.lineage_events) > 64:
+            del self.lineage_events[:-64]
+        self._log("offspring_born", body=child_id, parent_a=pa_id, parent_b=pb_id, generation=gen, zone=zname)
+        return {
+            "ok": True,
+            "child_id": child_id,
+            "role": child_role,
+            "generation": gen,
+            "parents": [pa_id, pb_id],
+            "zone": zname,
+            "offspring": entry,
+            "culled": culled,
+            "population": len(self.bodies),
+            "max_population": self.max_population,
+        }
+
+    def breed_offspring(
+        self,
+        parent_a_id: str | None = None,
+        parent_b_id: str | None = None,
+        *,
+        zone: str = "hub",
+    ) -> dict[str, Any]:
+        """Breed a new generation offspring from two parent Bodies (auto-selecting champions if omitted)."""
+        with self._lock:
+            res = self._breed_offspring_unlocked(parent_a_id, parent_b_id, zone=zone)
+            if res.get("ok"):
+                self.save()
+            return res
+
+    def _complete_competition_unlocked(self) -> dict[str, Any] | None:
+        comp = self.competition
+        if not comp or comp.get("status") != "active":
+            return dict(comp) if comp else None
+        scores = comp.setdefault("scores", {})
+        comp["status"] = "completed"
+        if scores:
+            ranked = sorted(scores.items(), key=lambda kv: (-float(kv[1]), kv[0]))
+            winner = ranked[0][0]
+            comp["winner"] = winner
+            self._log("competition_end", title=comp["title"], winner=winner, zone=comp["zone"])
+            if winner in self.bodies:
+                self.award_reward(winner, honor=2, reason=f"crowned winner of {comp['title']}")
+            if len(ranked) >= 2:
+                pa, pb = ranked[0][0], ranked[1][0]
+                if pa in self.bodies and pb in self.bodies:
+                    bred = self._breed_offspring_unlocked(pa, pb, zone=str(comp.get("zone", "playground")))
+                    if bred.get("ok"):
+                        comp["champion_offspring"] = bred["child_id"]
+        return dict(comp)
+
+    def finish_competition(self) -> dict[str, Any] | None:
+        """Complete active Playground Trial, reward champion, and trigger automatic champion breeding."""
+        with self._lock:
+            res = self._complete_competition_unlocked()
+            self.save()
+            return res
+
     def step(self, ticks: int = 1) -> int:
         """Advance planetary physics: regenerate Zone reserves, cool entropy, expire entities, advance trials."""
         with self._lock:
@@ -767,13 +989,7 @@ class SharedWorld:
                         if bid in self.bodies and self.bodies[bid].get("zone") == comp.get("zone"):
                             scores[bid] = round(float(scores.get(bid, 0.0)) + 0.5, 2)
                     if self.tick >= int(comp.get("ends_tick", self.tick)):
-                        comp["status"] = "completed"
-                        if scores:
-                            winner = min(scores.items(), key=lambda kv: (-float(kv[1]), kv[0]))[0]
-                            comp["winner"] = winner
-                            self._log("competition_end", title=comp["title"], winner=winner, zone=comp["zone"])
-                            if winner in self.bodies:
-                                self.award_reward(winner, honor=2, reason=f"crowned winner of {comp['title']}")
+                        self._complete_competition_unlocked()
             self.save()
             return self.tick
 
@@ -973,6 +1189,10 @@ class SharedWorld:
             return {
                 "tick": self.tick,
                 "weather": self.weather,
+                "population": len(self.bodies),
+                "max_population": self.max_population,
+                "offspring": list(self.offspring[-20:]),
+                "lineage_events": list(self.lineage_events[-20:]),
                 "zones": {k: z.to_dict() for k, z in sorted(self.zones.items())},
                 "bodies": {k: dict(v) for k, v in sorted(self.bodies.items())},
                 "entities_total": len(self.entities),
@@ -1052,6 +1272,19 @@ class WorldClient:
 
     def choreograph(self) -> dict[str, Any]:
         return self._req("POST", "/choreograph", {})
+
+    def breed_offspring(
+        self,
+        parent_a_id: str | None = None,
+        parent_b_id: str | None = None,
+        *,
+        zone: str = "hub",
+    ) -> dict[str, Any]:
+        return self._req("POST", "/breed", {
+            "parent_a_id": parent_a_id,
+            "parent_b_id": parent_b_id,
+            "zone": zone,
+        })
 
 
 def make_world_server(
@@ -1140,6 +1373,12 @@ def make_world_server(
                     self._send(200, world.toggle_door(str(data["door_id"])))
                 elif self.path == "/choreograph":
                     self._send(200, world.choreograph())
+                elif self.path == "/breed":
+                    self._send(200, world.breed_offspring(
+                        data.get("parent_a_id"),
+                        data.get("parent_b_id"),
+                        zone=str(data.get("zone", "hub")),
+                    ))
                 else:
                     self._send(404, {"error": "not found"})
             except (KeyError, ValueError, json.JSONDecodeError) as exc:

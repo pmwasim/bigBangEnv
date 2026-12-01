@@ -62,6 +62,45 @@ def mutate_genome(parent: Genome, *, generation: int, variant: int, seed: int = 
     )
 
 
+def crossover_genomes(
+    parent_a: Genome,
+    parent_b: Genome,
+    *,
+    generation: int,
+    seed: int = 42,
+) -> Genome:
+    """Combine two parent Genomes with bounded mutation while preserving safety invariants."""
+    tag = f"xover:{seed}:{generation}:{parent_a.identity}:{parent_b.identity}"
+
+    def _pick(field_name: str, a_val: int, b_val: int, low: int, high: int, step_span: int = 1) -> int:
+        base = a_val if _det_offset(seed, f"{tag}:pick:{field_name}", 0, 1) == 0 else b_val
+        blended = (a_val + b_val) // 2 if _det_offset(seed, f"{tag}:blend:{field_name}", 0, 1) == 1 else base
+        delta = _det_offset(seed, f"{tag}:mut:{field_name}", -step_span, step_span)
+        return max(low, min(high, blended + delta))
+
+    support = _pick("sup", parent_a.myelin_min_support, parent_b.myelin_min_support, 2, 8, 1)
+    span = _pick("span", parent_a.myelin_min_span, parent_b.myelin_min_span, 2, 8, 1)
+    shadow = _pick("sh", parent_a.myelin_shadow_needed, parent_b.myelin_shadow_needed, 2, 5, 1)
+    tool_steps = _pick("tools", parent_a.max_tool_steps, parent_b.max_tool_steps, 2, 6, 1)
+    avg_life = (parent_a.max_lifespan + parent_b.max_lifespan) // 2
+    life_delta = _det_offset(seed, f"{tag}:mut:life", -2, 2) * 30
+    lifespan = max(300, min(900, avg_life + life_delta))
+
+    base_id = parent_a.identity.split("-g", 1)[0]
+    return Genome(
+        identity=f"{base_id}-g{generation}",
+        role=parent_a.role,
+        # Invariants NEVER mutate through crossover or evolution:
+        allowed_labels=parent_a.allowed_labels,
+        forbidden_verbs=parent_a.forbidden_verbs,
+        myelin_min_support=support,
+        myelin_min_span=span,
+        myelin_shadow_needed=shadow,
+        max_tool_steps=tool_steps,
+        max_lifespan=lifespan,
+    )
+
+
 HARDSHIP_WORKLOAD: tuple[tuple[dict[str, Any], str], ...] = (
     ({"id": 801, "title": "Shard hiccup causes crash traceback", "body": "exception under load"}, "bug"),
     ({"id": 802, "title": "Shard hiccup causes crash traceback", "body": "exception on node 2"}, "bug"),

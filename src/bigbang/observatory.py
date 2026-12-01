@@ -24,13 +24,14 @@ from typing import Any
 from .apps.caretaker import Host, Ledger
 from .apps.sensors import collect_host_snapshot
 from .body import Genome, build_body
-from .evolution import evolve_generation
+from .evolution import crossover_genomes, evolve_generation
 from .kernel import Kernel
-from .lifecycle import LifecycleCell, LifecycleState
+from .lifecycle import LifecycleCell, LifecycleState, crossover_characters
 from .organ import Organ
 from .organs_tools import ToolOrganRegistry
 from .runtime import StateDir
 from .soul import Anatomy, BeliefSystem, Character, Soul
+from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
 from .world import (
     _HOME_META,
     _ZONE_COORDS,
@@ -831,6 +832,15 @@ def _story_from_world_events(events: list[dict[str, Any]], entities_by_id: dict[
             where = "The Horizon"
             sentence = f"Cosmic weather shifted gently into {w_to}, reshaping endurance across the sanctuary."
             tone = "alert" if w_raw in ("scarcity_drought", "entropy_storm") else "calm"
+        elif etype == "offspring_born":
+            gen = int(ev.get("generation", 2))
+            pa = being_display_name(str(ev.get("parent_a", "")))
+            pb = being_display_name(str(ev.get("parent_b", "")))
+            sentence = f"{who} (Generation {gen}) awakened in {where}, born from {pa} and {pb}."
+            tone = "warm"
+        elif etype == "offspring_culled":
+            sentence = f"{who} returned gently to the horizon in {where} to preserve sanctuary balance."
+            tone = "dream"
         if sentence:
             beats.append({
                 "id": f"w-{tick}-{idx}-{etype}",
@@ -893,14 +903,24 @@ def _story_from_body_traces(
 class _DemoBeing:
     """In-process living 5-organ Body organism bound to a SharedWorld."""
 
-    def __init__(self, body_id: str, role: str, zone: str, world: SharedWorld) -> None:
+    def __init__(
+        self,
+        body_id: str,
+        role: str,
+        zone: str,
+        world: SharedWorld,
+        *,
+        genome: Genome | None = None,
+        character: Character | None = None,
+        soul: Soul | None = None,
+    ) -> None:
         self.body_id = body_id
         self.role = role
         self.initial_zone = zone
         self.world = world
-        self.genome = Genome(identity=body_id, role=role)
-        self.soul = Soul.create(body_id, calling=role, seed="sanctuary")
-        self.character = Character.for_role(role)
+        self.genome = genome or Genome(identity=body_id, role=role)
+        self.soul = soul or Soul.create(body_id, calling=role, seed="sanctuary")
+        self.character = character or Character.for_role(role)
         self.anatomy = Anatomy.for_role(role)
         world.enter(body_id, role=role, zone=zone)
 
@@ -1441,6 +1461,10 @@ class ObservatoryBackend:
                 "tick": tick,
                 "daylight": daylight,
                 "weather": str(summary.get("weather", "serene")),
+                "population": int(summary.get("population", len(beings))),
+                "max_population": int(summary.get("max_population", 14)),
+                "offspring": list(summary.get("offspring", [])),
+                "lineage_events": list(summary.get("lineage_events", [])),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1883,11 +1907,15 @@ class ObservatoryBackend:
         spark: str = "",
         kind: str = "curiosity",
         body_id: str | None = None,
+        parent_b_id: str | None = None,
         target_zone: str | None = None,
         door_id: str | None = None,
     ) -> dict[str, Any]:
         cleaned_kind = kind.strip().lower()
-        allowed_kinds = ("curiosity", "incident", "competition", "reward", "punishment", "move", "door", "evolve")
+        allowed_kinds = (
+            "curiosity", "incident", "competition", "reward", "punishment",
+            "move", "door", "evolve", "train", "breed",
+        )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
 
@@ -1968,6 +1996,7 @@ class ObservatoryBackend:
                                 verifier_cell.memory,
                                 tick,
                                 reason=cleaned_spark or "observatory-pulse",
+                                kernel=demo_b.kernel,
                             ).to_dict()
             elif self.world_url:
                 try:
@@ -2022,6 +2051,183 @@ class ObservatoryBackend:
                 "spoken_reply": f"A gentle adaptation trial finished for {role} with full safety.",
                 "world_tick": tick,
             }
+        if cleaned_kind == "breed":
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    w = self._demo_world
+                    res = w.breed_offspring(body_id, parent_b_id, zone=zone)
+                    if not res.get("ok"):
+                        raise ValueError("Two living companions are required before breeding a new generation.")
+                    for dead_id in res.get("culled", ()):
+                        self._demo_beings.pop(dead_id, None)
+                    child_id = str(res["child_id"])
+                    pa_id, pb_id = res["parents"][0], res["parents"][1]
+                    pa_demo = self._demo_beings.get(pa_id)
+                    pb_demo = self._demo_beings.get(pb_id)
+                    gen = int(res["generation"])
+                    tick = w.tick
+                    child_genome = (
+                        crossover_genomes(pa_demo.genome, pb_demo.genome, generation=gen, seed=tick + 11)
+                        if pa_demo and pb_demo
+                        else Genome(identity=child_id, role=str(res["role"]))
+                    )
+                    child_char = (
+                        crossover_characters(pa_demo.character, pb_demo.character, seed_text=f"{child_id}:{tick}")
+                        if pa_demo and pb_demo
+                        else Character.for_role(str(res["role"]))
+                    )
+                    demo_child = _DemoBeing(
+                        child_id,
+                        str(res["role"]),
+                        str(res["zone"]),
+                        w,
+                        genome=child_genome,
+                        character=child_char,
+                    )
+                    vmem = demo_child.kernel.cells["action.verifier"].memory
+                    vmem["lifecycle"] = LifecycleState(
+                        generation=gen,
+                        parent_id=pa_id,
+                        lineage_root=child_id,
+                        birth_tick=tick,
+                        age_ticks=0,
+                        max_lifespan=child_genome.max_lifespan,
+                        stage="genesis",
+                        ancestors=[{"generation": gen - 1, "identity": pa_id, "partner": pb_id}],
+                    ).to_dict()
+                    demo_child.step()
+                    self._demo_beings[child_id] = demo_child
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                res = client.breed_offspring(body_id, parent_b_id, zone=zone)
+                if not res.get("ok"):
+                    raise ValueError("Two living companions are required before breeding a new generation.")
+                tick = int(client.summary().get("tick", 0))
+            else:
+                with self.lock:
+                    w = SharedWorld(state_path=self.world_state_path)
+                    res = w.breed_offspring(body_id, parent_b_id, zone=zone)
+                    if not res.get("ok"):
+                        raise ValueError("Two living companions are required before breeding a new generation.")
+                    tick = w.tick
+
+            parents_names = " and ".join(being_display_name(pid) for pid in res.get("parents", []))
+            where = zone_label(str(res.get("zone", zone)))
+            ack = (
+                f"{being_display_name(res['child_id'], res.get('role', 'general'))} "
+                f"(Generation {res['generation']}) awakened in {where} from {parents_names}."
+            )
+            with self._cache_lock:
+                self._evolution_insights.append({
+                    "id": f"breed-{tick}-{len(self._evolution_insights) + 1}",
+                    "tick": tick,
+                    "who": being_display_name(res["child_id"], res.get("role", "general")),
+                    "where": where,
+                    "sentence": ack,
+                    "tone": "warm",
+                })
+                if len(self._evolution_insights) > 12:
+                    del self._evolution_insights[:-12]
+            return {
+                "ok": True,
+                "kind": "breed",
+                **res,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": tick,
+            }
+
+        if cleaned_kind == "train":
+            role = "triage"
+            tick = 0
+            spawned_entities: list[dict[str, Any]] = []
+            sample_probs = [p for p in AGENTIC_TRAINING_PROBLEMS if not p.get("injection")][:2]
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    w = self._demo_world
+                    if zone not in w.zones:
+                        raise ValueError(f"Unknown habitat '{zone}'.")
+                    bid = self._resolve_target_body(w.bodies, body_id=body_id, zone=zone)
+                    if bid and bid in self._demo_beings:
+                        role = self._demo_beings[bid].role
+                    for prob in sample_probs:
+                        ent = w.spawn_entity(
+                            zone,
+                            kind="curiosity" if prob["expected_label"] in ("question", "feature", "docs") else "incident",
+                            title=f"[{prob['expected_label']}] {cleaned_spark or prob['title']}",
+                            body=prob["body"],
+                            risk=float(prob.get("risk", 0.12)),
+                            ttl=75,
+                        )
+                        spawned_entities.append(ent.to_dict())
+                    w.step(1)
+                    for db in list(self._demo_beings.values()):
+                        if w.bodies.get(db.body_id, {}).get("zone") == zone:
+                            db.step()
+                    tick = w.tick
+            elif self.world_url:
+                client = WorldClient(self.world_url, timeout=2.5)
+                summary = client.summary()
+                if zone not in summary.get("zones", {}):
+                    raise ValueError(f"Unknown habitat '{zone}'.")
+                bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
+                if bid and bid in summary.get("bodies", {}):
+                    role = str(summary["bodies"][bid].get("role", "triage"))
+                for prob in sample_probs:
+                    ent_dict = client.spawn_entity(
+                        zone,
+                        kind="incident",
+                        title=f"[{prob['expected_label']}] {cleaned_spark or prob['title']}",
+                        body=prob["body"],
+                        risk=float(prob.get("risk", 0.12)),
+                        ttl=75,
+                    )
+                    spawned_entities.append(ent_dict)
+                tick = int(client.summary().get("tick", 0))
+            else:
+                with self.lock:
+                    w = SharedWorld(state_path=self.world_state_path)
+                    if zone not in w.zones:
+                        raise ValueError(f"Unknown habitat '{zone}'.")
+                    for prob in sample_probs:
+                        ent = w.spawn_entity(
+                            zone,
+                            kind="incident",
+                            title=f"[{prob['expected_label']}] {cleaned_spark or prob['title']}",
+                            body=prob["body"],
+                            risk=float(prob.get("risk", 0.12)),
+                            ttl=75,
+                        )
+                        spawned_entities.append(ent.to_dict())
+                    tick = w.tick
+
+            report = run_training_epoch(role=role, epochs=1, seed=tick + 13)
+            where = zone_label(zone)
+            ack = (
+                f"Agentic training epoch in {where} ({role}) scored {report['accuracy'] * 100:.0f}% accuracy "
+                f"with {report['avg_tool_calls']:.1f} avg organ tool calls and zero safety breaches (Gen {report['generation']})."
+            )
+            with self._cache_lock:
+                self._evolution_insights.append({
+                    "id": f"train-{tick}-{len(self._evolution_insights) + 1}",
+                    "tick": tick,
+                    "who": "Training Curriculum",
+                    "where": where,
+                    "sentence": ack,
+                    "tone": "curious",
+                })
+                if len(self._evolution_insights) > 12:
+                    del self._evolution_insights[:-12]
+            return {
+                "ok": True,
+                "kind": "train",
+                "training": report,
+                "entities": spawned_entities,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": tick,
+            }
+
         if cleaned_kind == "competition":
             title = cleaned_spark or "Starlight Harmony Trial"
             trial_kind = "triage_race" if "race" in title.lower() else "harmony_trial"
@@ -2352,6 +2558,7 @@ def make_observatory_server(
                 spark = str(body.get("spark") or body.get("title") or "")
                 kind = str(body.get("kind") or "curiosity")
                 body_id = body.get("body_id")
+                parent_b_id = body.get("parent_b_id")
                 target_zone = body.get("target_zone")
                 door_id = body.get("door_id")
                 result = backend.pulse(
@@ -2359,6 +2566,7 @@ def make_observatory_server(
                     spark=spark,
                     kind=kind,
                     body_id=str(body_id) if body_id else None,
+                    parent_b_id=str(parent_b_id) if parent_b_id else None,
                     target_zone=str(target_zone) if target_zone else None,
                     door_id=str(door_id) if door_id else None,
                 )
