@@ -238,9 +238,14 @@ const ringCpuSmall = document.getElementById("ring-cpu");
 const detailRingCpu = document.getElementById("detail-ring-cpu");
 const detailRingMem = document.getElementById("detail-ring-mem");
 const detailRingDisk = document.getElementById("detail-ring-disk");
+const detailRingGpu = document.getElementById("detail-ring-gpu");
+const bioRingsGridEl = vitalityPopoverEl?.querySelector(".bio-rings-grid");
+const bioRingGpuEl = document.getElementById("bio-ring-gpu");
 const metricCpuEl = document.getElementById("metric-cpu");
 const metricMemEl = document.getElementById("metric-mem");
 const metricDiskEl = document.getElementById("metric-disk");
+const metricGpuEl = document.getElementById("metric-gpu");
+const metricGpuLabelEl = document.getElementById("metric-gpu-label");
 const metricUptimeEl = document.getElementById("metric-uptime");
 
 // Spark & Trial Form DOM
@@ -1978,6 +1983,15 @@ function renderBeingsStrip(beings) {
   });
 }
 
+function formatShortGpuName(name) {
+  if (!name) return "GPU Heart";
+  const trimmed = String(name)
+    .replace(/\b(NVIDIA|AMD|Intel|GeForce|Radeon)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return trimmed || String(name).trim() || "GPU Heart";
+}
+
 function renderHostVitality(machine) {
   if (!machine) return;
   const hostName = machine.host || "Sanctuary Vessel";
@@ -2010,8 +2024,31 @@ function renderHostVitality(machine) {
     ? `${Number(machine.disk_free_gb).toFixed(0)} GB free`
     : `${Math.round(diskPct)}% used`;
 
-  hostVitalityStoryEl.textContent =
-    `${hostName} sustains the biosphere with ${machine.cpu_count || 1} breathing cores — ${vitalityPhrase}.`;
+  const gpu = machine.gpu;
+  if (gpu && typeof gpu === "object") {
+    const gpuUtil = Math.max(0, Math.min(100, Number(gpu.util_pct ?? 0)));
+    const gpuShort = formatShortGpuName(gpu.name);
+    bioRingGpuEl?.classList.remove("hidden");
+    bioRingsGridEl?.classList.add("has-gpu");
+    if (detailRingGpu) {
+      setRingFraction(detailRingGpu, RING_RADIUS_LARGE, Math.max(0.06, Math.min(1, gpuUtil / 100)));
+    }
+    const vramStr = gpu.mem_used_mb != null ? `${(Number(gpu.mem_used_mb) / 1024).toFixed(1)} GB` : null;
+    const tempStr = gpu.temp_c != null ? `${Math.round(Number(gpu.temp_c))}°C` : null;
+    if (metricGpuEl) {
+      metricGpuEl.textContent = [ `${Math.round(gpuUtil)}%`, vramStr, tempStr ].filter(Boolean).join(" · ");
+    }
+    if (metricGpuLabelEl) {
+      metricGpuLabelEl.textContent = gpuShort;
+    }
+    hostVitalityStoryEl.textContent =
+      `${hostName} sustains the biosphere with ${machine.cpu_count || 1} breathing cores and its ${gpuShort} heart (${Math.round(gpuUtil)}% flow) — ${vitalityPhrase}.`;
+  } else {
+    bioRingGpuEl?.classList.add("hidden");
+    bioRingsGridEl?.classList.remove("has-gpu");
+    hostVitalityStoryEl.textContent =
+      `${hostName} sustains the biosphere with ${machine.cpu_count || 1} breathing cores — ${vitalityPhrase}.`;
+  }
   metricUptimeEl.textContent = formatDurationNatural(machine.uptime_s);
 }
 

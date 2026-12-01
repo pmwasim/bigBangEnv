@@ -395,6 +395,47 @@ def _read_linux_mem_details() -> tuple[float | None, float | None, float | None]
     return used_pct, used_gb, total_gb
 
 
+def _read_nvidia_gpu() -> dict[str, Any] | None:
+    """Query local NVIDIA GPU telemetry via nvidia-smi when present, or return None."""
+    if not shutil.which("nvidia-smi"):
+        return None
+    try:
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        first_line = next((ln.strip() for ln in res.stdout.splitlines() if ln.strip()), "")
+        parts = [p.strip() for p in first_line.split(",")]
+        if len(parts) < 5:
+            return None
+        name = parts[0]
+        util_pct = round(float(parts[1]), 1)
+        mem_used_mb = round(float(parts[2]), 1)
+        mem_total_mb = round(float(parts[3]), 1)
+        mem_used_pct = round(100.0 * mem_used_mb / mem_total_mb, 1) if mem_total_mb > 0 else 0.0
+        temp_c = round(float(parts[4]), 1)
+        return {
+            "name": name,
+            "util_pct": util_pct,
+            "mem_used_mb": mem_used_mb,
+            "mem_total_mb": mem_total_mb,
+            "mem_used_pct": mem_used_pct,
+            "temp_c": temp_c,
+        }
+    except Exception:
+        return None
+
+
 def collect_machine_stats(path: str | Path = "/") -> dict[str, Any]:
     """Collect host sanctuary vitality in pure stdlib across Linux and macOS."""
     base = collect_host_snapshot(path)
@@ -428,6 +469,7 @@ def collect_machine_stats(path: str | Path = "/") -> dict[str, Any]:
         "disk_used_pct": disk_pct,
         "disk_free_gb": disk_free_gb,
         "uptime_s": uptime_s,
+        "gpu": _read_nvidia_gpu(),
         "vitality_phrase": vitality,
     }
 
