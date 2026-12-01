@@ -364,11 +364,84 @@ class CascadeBrain:
         raise BrainUnavailable("; ".join(errors) or "no brains")
 
 
+class RemoteBrain:
+    """OpenAI-compatible remote HTTP LLM classifier using pure Python stdlib."""
+
+    def __init__(
+        self,
+        url: str,
+        model: str = "qwen2.5:1.5b",
+        timeout: float = 15.0,
+        units_per_1k_tokens: float = 0.5,
+    ) -> None:
+        self.url = url.rstrip("/")
+        self.model = model
+        self.timeout = float(timeout)
+        self.units_per_1k_tokens = float(units_per_1k_tokens)
+        self.name = f"remote:{model}"
+
+    def classify(self, title: str, body: str, labels: tuple[str, ...]) -> Thought:
+        import urllib.request
+
+        payload = {
+            "model": self.model,
+            "temperature": 0.0,
+            "max_tokens": 128,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT + f" Allowed labels: {', '.join(labels)}. " + LABEL_GUIDE,
+                },
+                {
+                    "role": "user",
+                    "content": f"<issue_title>{title[:300]}</issue_title>\n"
+                               f"<issue_body>{body[:MAX_BODY_CHARS]}</issue_body>",
+                },
+            ],
+        }
+        req = urllib.request.Request(
+            f"{self.url}/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw_resp = json.loads(resp.read().decode("utf-8"))
+            content = str(raw_resp["choices"][0]["message"]["content"])
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError:
+                match = re.search(r"\{.*\}", content, re.DOTALL)
+                if not match:
+                    raise BrainUnavailable("no JSON in remote reply")
+                data = json.loads(match.group(0))
+            if not isinstance(data, dict):
+                raise BrainUnavailable("remote reply JSON is not an object")
+        except BrainUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any HTTP/parse failure means unavailable
+            raise BrainUnavailable(f"{type(exc).__name__}: {exc}") from exc
+
+        label = data.get("label")
+        if label not in labels:
+            raise BrainUnavailable(f"label {label!r} not allowed")
+        usage = raw_resp.get("usage") or {}
+        tokens = int(
+            usage.get("total_tokens")
+            or (int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0)))
+        )
+        cost = round(tokens / 1000 * self.units_per_1k_tokens, 3)
+        return Thought(label, str(data.get("summary", ""))[:200], cost)
+
+
 def make_brain(kind: str, **kw: Any) -> Brain:
     """Build a brain by name.
 
-    ``free`` is the no-budget default ladder: cached local model, then the rule
-    brain. ``cascade`` adds Claude behind a hard budget guard as a last resort.
+    ``free`` is the no-budget default ladder: optional remote GPU/HTTP model,
+    cached local model, then the rule brain. ``cascade`` adds Claude behind a
+    hard budget guard as a last resort.
     """
     if kind == "rule":
         return RuleBrain()
@@ -378,9 +451,15 @@ def make_brain(kind: str, **kw: Any) -> Brain:
         return ClaudeBrain(**kw)
     if kind == "local":
         return LocalBrain(**kw)
+    if kind == "remote":
+        return RemoteBrain(**kw)
     if kind in ("free", "cascade"):
         cache = kw.pop("cache", MODEL_DIR / "answers.jsonl")
+        llm_url = kw.pop("llm_url", None) or os.environ.get("BIGBANG_LLM_URL")
         ladder: list[Brain] = []
+        if llm_url:
+            remote_model = os.environ.get("BIGBANG_LLM_MODEL") or kw.get("model") or "qwen2.5:1.5b"
+            ladder.append(CachedBrain(RemoteBrain(llm_url, model=remote_model), cache))
         try:
             ladder.append(CachedBrain(LocalBrain(**{k: v for k, v in kw.items() if k in ("model", "path", "threads")}),
                                       cache))
@@ -396,4 +475,4 @@ def make_brain(kind: str, **kw: Any) -> Brain:
                                                       max_calls=kw["claude_max_calls"]), cache))
         ladder.append(RuleBrain())
         return CascadeBrain(ladder)
-    raise ValueError(f"unknown brain {kind!r} (choose rule, offline, local, free, cascade or claude)")
+    raise ValueError(f"unknown brain {kind!r} (choose rule, offline, local, remote, free, cascade or claude)")

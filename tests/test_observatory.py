@@ -498,3 +498,36 @@ def test_observatory_forensic_hardening_limits_errors_and_cache_preservation(mon
     fail_flag["fail"] = True
     incus_backend.poll_incus_once()
     assert len(incus_backend.get_universe()["beings"]) == 1
+
+
+def test_observatory_nvidia_gpu_telemetry_and_fallback(monkeypatch):
+    class _FakeProc:
+        def __init__(self, returncode: int, stdout: str) -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    monkeypatch.setattr("bigbang.observatory.shutil.which", lambda _name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(
+        "bigbang.observatory.subprocess.run",
+        lambda cmd, **_kwargs: _FakeProc(0, "NVIDIA GeForce GTX 1070, 24, 2150, 8192, 54\n")
+        if cmd[0] == "nvidia-smi"
+        else _FakeProc(1, ""),
+    )
+    stats = collect_machine_stats("/")
+    assert stats["gpu"] == {
+        "name": "NVIDIA GeForce GTX 1070",
+        "util_pct": 24.0,
+        "mem_used_mb": 2150.0,
+        "mem_total_mb": 8192.0,
+        "mem_used_pct": 26.2,
+        "temp_c": 54.0,
+    }
+
+    # Absent nvidia-smi returns None cleanly
+    monkeypatch.setattr("bigbang.observatory.shutil.which", lambda _name: None)
+    assert collect_machine_stats("/")["gpu"] is None
+
+    # Failed nvidia-smi returns None cleanly
+    monkeypatch.setattr("bigbang.observatory.shutil.which", lambda _name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr("bigbang.observatory.subprocess.run", lambda *_a, **_kw: _FakeProc(1, ""))
+    assert collect_machine_stats("/")["gpu"] is None
