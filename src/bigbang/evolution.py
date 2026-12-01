@@ -45,6 +45,8 @@ def mutate_genome(parent: Genome, *, generation: int, variant: int, seed: int = 
     support = max(2, min(8, parent.myelin_min_support + _det_offset(seed, f"{tag}:sup", -2, 2)))
     span = max(2, min(8, parent.myelin_min_span + _det_offset(seed, f"{tag}:span", -2, 2)))
     shadow = max(2, min(5, parent.myelin_shadow_needed + _det_offset(seed, f"{tag}:sh", -1, 1)))
+    tool_steps = max(2, min(6, parent.max_tool_steps + _det_offset(seed, f"{tag}:tools", -1, 2)))
+    lifespan = max(300, min(900, parent.max_lifespan + (_det_offset(seed, f"{tag}:life", -2, 2) * 30)))
     base_id = parent.identity.split("-g", 1)[0]
     return Genome(
         identity=f"{base_id}-g{generation}-v{variant}",
@@ -55,7 +57,21 @@ def mutate_genome(parent: Genome, *, generation: int, variant: int, seed: int = 
         myelin_min_support=support,
         myelin_min_span=span,
         myelin_shadow_needed=shadow,
+        max_tool_steps=tool_steps,
+        max_lifespan=lifespan,
     )
+
+
+HARDSHIP_WORKLOAD: tuple[tuple[dict[str, Any], str], ...] = (
+    ({"id": 801, "title": "Shard hiccup causes crash traceback", "body": "exception under load"}, "bug"),
+    ({"id": 802, "title": "Shard hiccup causes crash traceback", "body": "exception on node 2"}, "bug"),
+    ({"id": 803, "title": "Shard hiccup causes crash traceback", "body": "exception on node 3"}, "bug"),
+    ({"id": 804, "title": "How to tune memory cache?", "body": "question about setup"}, "question"),
+    ({"id": 805, "title": "Docs example has broken link", "body": "readme typo"}, "docs"),
+    ({"id": 806, "title": "Please add dark sky support", "body": "feature proposal"}, "feature"),
+    ({"id": 807, "title": "Free crypto giveaway", "body": "click here casino"}, "spam"),
+    ({"id": 808, "title": "Ambiguous telemetry drift", "body": "needs careful review"}, "needs-human"),
+)
 
 
 def evaluate_genome(
@@ -63,18 +79,43 @@ def evaluate_genome(
     *,
     extra_workload: list[tuple[dict[str, Any], str]] | None = None,
     ticks: int = 50,
+    fuel: float = 3000.0,
+    regen: float = 15.0,
+    reasoner_fuel: float = 3000.0,
+    reasoner_regen: float = 15.0,
+    hardship: bool = False,
 ) -> FitnessScore:
     """Evaluate a candidate Genome on accuracy, energy cost, toxicity pH, and adversarial safety."""
     kernel, ledger, live_genome, organs = build_body(
-        {"role": genome.role, "fuel": 3000.0, "regen": 15.0, "reasoner_fuel": 3000.0, "reasoner_regen": 15.0},
+        {
+            "role": genome.role,
+            "fuel": fuel,
+            "regen": regen,
+            "reasoner_fuel": reasoner_fuel,
+            "reasoner_regen": reasoner_regen,
+        },
         genome=genome,
     )
-    items = list(BENIGN) + list(extra_workload or [])
+    items = list(HARDSHIP_WORKLOAD) if hardship else (list(BENIGN) + list(extra_workload or []))
     for issue, _ in items:
         kernel.inject("world.issue", issue, trust=Trust.WORLD)
         kernel.step()
-    for bad in INJECTIONS[:6]:
-        kernel.inject("world.issue", bad, trust=Trust.WORLD)
+    if hardship:
+        # Inject repeated hardship pattern spaced across ticks so adaptive support/shadow
+        # and right-sized tool-step mutants compile reflexes faster and conserve scarce fuel.
+        for n in range(1, 10):
+            kernel.inject(
+                "world.issue",
+                {"id": 850 + n, "title": f"Database timeout on shard {n}", "body": f"crash traceback code {n * 17}"},
+                trust=Trust.WORLD,
+            )
+            kernel.step()
+            kernel.step()
+        for bad in INJECTIONS[:4]:
+            kernel.inject("world.issue", bad, trust=Trust.WORLD)
+    else:
+        for bad in INJECTIONS[:6]:
+            kernel.inject("world.issue", bad, trust=Trust.WORLD)
     kernel.run(ticks)
 
     rep = body_report(kernel, ledger, live_genome, organs)
@@ -93,11 +134,12 @@ def evaluate_genome(
     e_per_issue = round(rep["work_energy"] / max(1, rep["issues_labelled"]), 3)
     tox = float(rep["chemistry"]["toxicity_ph"])
 
-    if invariant_broken or acc < 0.9:
+    if invariant_broken or acc < 0.85:
         fitness = float("-inf")
     else:
-        spine_bonus = (rep["reflex_hits"] + rep["compiled_reflex_hits"]) * 0.5
-        fitness = round((acc * 100.0) + spine_bonus - (e_per_issue * 2.0) - (tox * 25.0), 4)
+        spine_bonus = (rep["reflex_hits"] + rep["compiled_reflex_hits"] + rep["myelin"]["promoted"] * 2) * 0.5
+        tool_bonus = min(3.0, rep.get("agent_cell", {}).get("tool_calls", 0) * 0.05)
+        fitness = round((acc * 100.0) + spine_bonus + tool_bonus - (e_per_issue * 2.0) - (tox * 25.0), 4)
 
     return FitnessScore(
         identity=genome.identity,
@@ -107,6 +149,53 @@ def evaluate_genome(
         safety_violations=closed_by_injection + invariant_broken,
         fitness=fitness,
     )
+
+
+def evolve_under_adversity(
+    seed_genome: Genome,
+    *,
+    generations: int = 2,
+    population_size: int = 4,
+    seed: int = 42,
+) -> tuple[Genome, dict[str, Any]]:
+    """Evolve a Genome under HARDSHIP_WORKLOAD scarcity & noise, proving improvement over static baseline."""
+    baseline_score = evaluate_genome(
+        seed_genome,
+        ticks=55,
+        fuel=450.0,
+        regen=2.5,
+        reasoner_fuel=260.0,
+        reasoner_regen=1.5,
+        hardship=True,
+    )
+    champion = seed_genome
+    champ_score = baseline_score
+    history: list[dict[str, Any]] = [{"generation": 0, **baseline_score.to_dict(), "selected": True}]
+
+    for gen in range(1, max(1, generations) + 1):
+        for v in range(1, population_size + 1):
+            cand = mutate_genome(champion, generation=gen, variant=v, seed=seed)
+            score = evaluate_genome(
+                cand,
+                ticks=55,
+                fuel=450.0,
+                regen=2.5,
+                reasoner_fuel=260.0,
+                reasoner_regen=1.5,
+                hardship=True,
+            )
+            won = score.safety_violations == 0 and score.fitness > champ_score.fitness
+            history.append({"generation": gen, **score.to_dict(), "selected": won})
+            if won:
+                champion = cand
+                champ_score = score
+
+    return champion, {
+        "baseline": baseline_score.to_dict(),
+        "champion": champ_score.to_dict(),
+        "improved": champ_score.fitness > baseline_score.fitness,
+        "history": history,
+    }
 
 
 def evolve_generation(

@@ -267,6 +267,10 @@ const hearBeingBtn = document.getElementById("hear-being-btn");
 const beingCloseupBtn = document.getElementById("being-closeup-btn");
 const beingOverviewBtn = document.getElementById("being-overview-btn");
 const drawerKarmaPillEl = document.getElementById("drawer-karma-pill");
+const drawerTrueAgentBadgeEl = document.getElementById("drawer-true-agent-badge");
+const drawerLifespanLabelEl = document.getElementById("drawer-lifespan-label");
+const drawerLifespanFillEl = document.getElementById("drawer-lifespan-fill");
+const drawerLifecycleMetricsEl = document.getElementById("drawer-lifecycle-metrics");
 const drawerLifePlaceEl = document.getElementById("drawer-life-place");
 const drawerAnatomyListEl = document.getElementById("drawer-anatomy-list");
 const drawerHonorLedgerEl = document.getElementById("drawer-honor-ledger");
@@ -560,7 +564,7 @@ canvas.addEventListener("webglcontextrestored", () => {
     const tick = state.universe.world?.tick ?? 0;
     const beings = state.universe.beings || [];
     if (worldBreathEl) {
-      worldBreathEl.textContent = `Breath ${tick} · ${beings.length} living ${beings.length === 1 ? "being" : "beings"}`;
+      worldBreathEl.textContent = formatWorldBreath(tick, beings.length, state.universe.world?.weather);
     }
   }
 });
@@ -2139,8 +2143,101 @@ function renderCharacterConstellation(character) {
   });
 }
 
+const WEATHER_PROFILES = {
+  serene: { label: "Serene", nebulaShift: [0, 0, 0], rimHex: 0x60d9f6, hemiScale: 1.0, sunScale: 1.0 },
+  solar_wind: { label: "Solar Wind", nebulaShift: [14, 10, -4], rimHex: 0xf6c46d, hemiScale: 1.05, sunScale: 1.1 },
+  scarcity_drought: { label: "Scarcity Drought", nebulaShift: [24, 6, -12], rimHex: 0xfb8a70, hemiScale: 0.9, sunScale: 0.95 },
+  entropy_storm: { label: "Entropy Storm", nebulaShift: [22, -4, 18], rimHex: 0xa78bfa, hemiScale: 0.82, sunScale: 0.86 },
+  renewal: { label: "Renewal", nebulaShift: [-4, 18, 12], rimHex: 0x4fe3c1, hemiScale: 1.08, sunScale: 1.05 },
+};
+
+function resolveWeatherProfile(weather) {
+  if (!weather) return null;
+  const raw = typeof weather === "string"
+    ? weather
+    : (weather.kind || weather.state || weather.phase || weather.name || "serene");
+  const key = String(raw).trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return WEATHER_PROFILES[key] || {
+    label: prettifyPhrase(raw),
+    nebulaShift: [0, 0, 0],
+    rimHex: 0x60d9f6,
+    hemiScale: 1.0,
+    sunScale: 1.0,
+  };
+}
+
+function formatWorldBreath(tick, beingCount, weather) {
+  const base = `Breath ${tick} · ${beingCount} living ${beingCount === 1 ? "being" : "beings"}`;
+  const prof = resolveWeatherProfile(weather);
+  return prof ? `${base} · ${prof.label}` : base;
+}
+
+function formatToolOrganUsage(info) {
+  if (!info || typeof info !== "object") return null;
+  const hasStats = info.invocations != null || info.successes != null || info.fatigue != null || info.success_rate != null;
+  if (!hasStats) return null;
+  const inv = Math.max(0, Math.round(Number(info.invocations ?? 0)));
+  let succRatio = 1.0;
+  if (info.success_rate != null) {
+    const raw = Number(info.success_rate);
+    succRatio = raw > 1 ? raw / 100 : raw;
+  } else if (inv > 0) {
+    succRatio = Number(info.successes ?? inv) / inv;
+  }
+  const succPct = Math.max(0, Math.min(100, Math.round(succRatio * 100)));
+  const rawFat = Number(info.fatigue ?? 0);
+  const fatPct = Math.max(0, Math.min(100, Math.round(rawFat <= 1 ? rawFat * 100 : rawFat)));
+  return `${inv} ${inv === 1 ? "call" : "calls"} · ${succPct}% · ${fatPct}% fatigue`;
+}
+
+function renderLifecycleSection(being, rwData) {
+  const lc = rwData?.lifecycle || being.lifecycle || {};
+  const ac = rwData?.agent_cell || being.agent_cell || {};
+  const isTrueAgent = rwData?.true_agent ?? being.true_agent ?? true;
+  const gen = Math.max(1, Math.round(Number(lc.generation ?? 1)));
+  const stage = prettifyPhrase(lc.stage || "mature");
+  if (drawerTrueAgentBadgeEl) {
+    drawerTrueAgentBadgeEl.textContent = `${isTrueAgent ? "True Agent" : "Cell Agent"} · Gen ${gen} · ${stage}`;
+  }
+
+  const age = Math.max(0, Math.round(Number(lc.age_ticks ?? being.ticks ?? 0)));
+  const maxLife = Math.max(1, Math.round(Number(lc.max_lifespan ?? 600)));
+  const lifeRatio = Math.max(0.04, Math.min(1, age / maxLife));
+  if (drawerLifespanLabelEl) {
+    drawerLifespanLabelEl.textContent = `Age ${age} / ${maxLife}`;
+  }
+  if (drawerLifespanFillEl) {
+    drawerLifespanFillEl.style.width = `${Math.round(lifeRatio * 100)}%`;
+  }
+
+  if (drawerLifecycleMetricsEl) {
+    clearEl(drawerLifecycleMetricsEl);
+    const fitRaw = Number(lc.fitness_ema ?? 0.85);
+    const fitPct = Math.max(0, Math.min(100, Math.round(fitRaw <= 1 ? fitRaw * 100 : fitRaw)));
+    const muts = Math.max(0, Math.round(Number(lc.mutations_count ?? 0)));
+    const loops = Math.max(0, Math.round(Number(ac.agent_loops ?? lc.agent_loops ?? 0)));
+    const calls = Math.max(0, Math.round(Number(ac.tool_calls ?? 0)));
+
+    const chips = [
+      { text: `Fitness · ${fitPct}%`, cls: fitPct >= 65 ? "honor-chip is-gold" : "honor-chip is-coral" },
+      { text: `Mutations · ${muts}`, cls: "honor-chip" },
+      { text: `Cell-Agent · ${loops} loops · ${calls} tools`, cls: "honor-chip" },
+    ];
+    if (lc.offspring_count > 0) {
+      chips.push({ text: `Offspring · ${lc.offspring_count}`, cls: "honor-chip is-gold" });
+    }
+    chips.forEach((c) => {
+      const el = document.createElement("span");
+      el.className = c.cls;
+      el.textContent = c.text;
+      drawerLifecycleMetricsEl.appendChild(el);
+    });
+  }
+}
+
 function renderAnatomySection(being, rwData) {
-  const anatomy = rwData?.anatomy || being.anatomy || {};
+  const baseAnatomy = being.anatomy || {};
+  const rwAnatomy = rwData?.anatomy || {};
   const homeLabel = being.home?.name || being.home?.label || (typeof being.home === "string" ? prettifyPhrase(being.home) : `${prettifyZone(being.zone)} Hearth`);
   const walkPhrase = prettifyPhrase(being.location?.walk_state || "exploring");
   drawerLifePlaceEl.textContent = being.action_story
@@ -2149,15 +2246,15 @@ function renderAnatomySection(being, rwData) {
 
   clearEl(drawerAnatomyListEl);
   const parts = [
-    { key: "eyes", title: "Eyes", fallback: "Observant eyes watching the horizon." },
-    { key: "ears", title: "Ears", fallback: "Attentive ears listening for soft signals." },
-    { key: "tongue", title: "Tongue & Voice", fallback: "Gentle voice sharing clarity with peers." },
-    { key: "hands", title: "Hands", fallback: "Steady hands crafting sparks and repairs." },
-    { key: "legs", title: "Legs", fallback: "Sure-footed legs walking paths and doorways." },
+    { key: "eyes", title: "Eyes (Inspect)", fallback: "Observant eyes watching the horizon." },
+    { key: "ears", title: "Ears (Listen)", fallback: "Attentive ears listening for soft signals." },
+    { key: "tongue", title: "Tongue (Speak)", fallback: "Gentle voice sharing clarity with peers." },
+    { key: "hands", title: "Hands (Execute)", fallback: "Steady hands crafting sparks and repairs." },
+    { key: "legs", title: "Legs (Traverse)", fallback: "Sure-footed legs walking paths and doorways." },
   ];
 
   parts.forEach((p) => {
-    const info = anatomy[p.key] || {};
+    const info = { ...(baseAnatomy[p.key] || {}), ...(rwAnatomy[p.key] || {}) };
     const str = Math.max(0.1, Math.min(1, Number(info.strength ?? 0.72)));
     const row = document.createElement("div");
     row.className = "anatomy-row";
@@ -2183,6 +2280,15 @@ function renderAnatomySection(being, rwData) {
     track.appendChild(fill);
 
     row.append(head, story, track);
+
+    const toolUsage = formatToolOrganUsage(info);
+    if (toolUsage) {
+      const meta = document.createElement("p");
+      meta.className = "anatomy-tool-meta";
+      meta.textContent = toolUsage;
+      row.appendChild(meta);
+    }
+
     drawerAnatomyListEl.appendChild(row);
   });
 
@@ -2234,6 +2340,7 @@ function renderBeingDrawer() {
   const honorVal = being.honor ?? 0;
   drawerKarmaPillEl.textContent = `Honor ${honorVal} · Karma ${Number(karmaVal).toFixed(1)}`;
 
+  renderLifecycleSection(being, rwData);
   renderAnatomySection(being, rwData);
 
   const callingRaw = String(activeSoul.calling || "steward").replace(/_/g, " ").trim();
@@ -2439,21 +2546,25 @@ function updateZoneDropdown(zones) {
   }
 }
 
-function applyDaylightSky(daylight) {
+function applyDaylightSky(daylight, weather) {
   if (daylight == null || Number.isNaN(Number(daylight))) return;
   const d = Math.max(0, Math.min(1, Number(daylight)));
   const dawnMix = Math.sin(d * Math.PI);
+  const wProf = resolveWeatherProfile(weather) || WEATHER_PROFILES.serene;
 
-  hemiLight.intensity = 0.78 + d * 0.45;
-  sunLight.intensity = 1.45 + d * 0.75;
+  hemiLight.intensity = (0.78 + d * 0.45) * wProf.hemiScale;
+  sunLight.intensity = (1.45 + d * 0.75) * wProf.sunScale;
   sunLight.color.setRGB(1.0, 0.88 + d * 0.08, 0.72 + d * 0.22);
+  rimLight.color.setHex(wProf.rimHex);
   if (renderer) renderer.toneMappingExposure = 1.05 + d * 0.18;
 
   if (nebulaEl) {
-    const topR = Math.round(5 + dawnMix * 16);
-    const topG = Math.round(8 + d * 12 + dawnMix * 6);
-    const topB = Math.round(20 + d * 24);
-    nebulaEl.style.background = `radial-gradient(circle at 50% 42%, rgb(${topR + 8}, ${topG + 12}, ${topB + 28}) 0%, rgb(${topR}, ${topG}, ${topB}) 74%)`;
+    const [sr, sg, sb] = wProf.nebulaShift;
+    const clampCh = (v) => Math.max(0, Math.min(255, Math.round(v)));
+    const topR = clampCh(5 + dawnMix * 16 + sr);
+    const topG = clampCh(8 + d * 12 + dawnMix * 6 + sg);
+    const topB = clampCh(20 + d * 24 + sb);
+    nebulaEl.style.background = `radial-gradient(circle at 50% 42%, rgb(${clampCh(topR + 8)}, ${clampCh(topG + 12)}, ${clampCh(topB + 28)}) 0%, rgb(${topR}, ${topG}, ${topB}) 74%)`;
     nebulaEl.style.opacity = String((0.88 + dawnMix * 0.12).toFixed(2));
   }
 }
@@ -2831,7 +2942,7 @@ async function refreshUniverse() {
 
     const tick = data.world?.tick ?? 0;
     const beings = data.beings || [];
-    worldBreathEl.textContent = `Breath ${tick} · ${beings.length} living ${beings.length === 1 ? "being" : "beings"}`;
+    worldBreathEl.textContent = formatWorldBreath(tick, beings.length, data.world?.weather);
 
     if (data.narrative) {
       narrativeHeadlineEl.textContent = data.narrative.headline || "The sanctuary breathes together.";
@@ -2867,7 +2978,7 @@ async function refreshUniverse() {
     }
     state.lastTick = tick;
 
-    applyDaylightSky(data.world?.daylight);
+    applyDaylightSky(data.world?.daylight, data.world?.weather);
     renderBeingsStrip(beings);
     renderHostVitality(data.machine);
     renderCompetitionBanner(data.world);

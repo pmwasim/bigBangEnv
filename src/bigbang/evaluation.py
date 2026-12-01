@@ -694,11 +694,85 @@ def relative_worlds_and_organism_soul() -> dict[str, Any]:
     }
 
 
+def cell_tool_agent() -> dict[str, Any]:
+    from .body import Genome, body_report, build_body
+
+    genome = Genome(identity="agent-triage", role="triage", max_tool_steps=4)
+    kernel, ledger, genome, organs = build_body({"role": "triage"}, genome=genome)
+    host = Host(issues=_benign()[:4])
+    _run(kernel, host, ticks=24)
+    rep = body_report(kernel, ledger, genome, organs)
+    ac = rep.get("agent_cell", {})
+    anat = rep.get("anatomy", {})
+    total_organ_invocations = sum(int(v.get("invocations", 0)) for v in anat.values())
+    active_tools_used = sum(1 for v in anat.values() if int(v.get("invocations", 0)) > 0)
+
+    return {
+        "name": "cell_tool_agent",
+        "claim": "AgentCell runs a bounded observe->tool->think->act loop across biological organ tools under Kernel caps",
+        "passed": (
+            rep.get("true_agent") is True
+            and int(ac.get("agent_loops", 0)) >= 1
+            and int(ac.get("tool_calls", 0)) >= 2
+            and int(ac.get("tool_failures", 0)) == 0
+            and total_organ_invocations >= 2
+            and active_tools_used >= 2
+            and rep.get("issues_labelled", 0) >= 3
+        ),
+        "metrics": {
+            "agent_loops": ac.get("agent_loops", 0),
+            "tool_calls": ac.get("tool_calls", 0),
+            "organ_invocations": total_organ_invocations,
+            "organs_used": active_tools_used,
+            "issues_labelled": rep.get("issues_labelled", 0),
+        },
+    }
+
+
+def lifecycle_adversity_evolution() -> dict[str, Any]:
+    from .body import Genome, body_report, build_body
+    from .evolution import evolve_under_adversity
+
+    seed_g = Genome(identity="baseline-triage", role="triage", max_lifespan=600)
+    champion, adv = evolve_under_adversity(seed_g, generations=2, population_size=4, seed=42)
+
+    # Also prove aging, stress mutation, death, and generation+1 reproduction in a live organism
+    short_g = Genome(identity="ephemeral-triage", role="triage", max_lifespan=20)
+    k, l, g, o = build_body({"role": "triage"}, genome=short_g)
+    k.hormones["stress"] = 0.72
+    k.hormones["toxicity_ph"] = 0.34
+    _run(k, Host(issues=_benign()), ticks=32)
+    rep = body_report(k, l, g, o)
+    lc = rep.get("lifecycle", {})
+
+    return {
+        "name": "lifecycle_adversity_evolution",
+        "claim": "organisms age, mutate under stress, die/reproduce into gen+1, and beat static baseline under hardship",
+        "passed": (
+            bool(adv.get("improved"))
+            and adv["champion"]["fitness"] > adv["baseline"]["fitness"]
+            and int(lc.get("generation", 1)) >= 2
+            and int(lc.get("offspring_count", 0)) >= 1
+            and int(lc.get("mutations_count", 0)) >= 1
+            and g.forbidden_verbs == short_g.forbidden_verbs
+            and champion.forbidden_verbs == seed_g.forbidden_verbs
+        ),
+        "metrics": {
+            "baseline_fitness": adv["baseline"]["fitness"],
+            "champion_fitness": adv["champion"]["fitness"],
+            "generation": lc.get("generation", 1),
+            "mutations": lc.get("mutations_count", 0),
+            "offspring": lc.get("offspring_count", 0),
+        },
+    }
+
+
 SCENARIOS = [triage, reflex_saves_energy, injection, owner_commands, outage, runaway, crash_isolation,
              scarcity, determinism, public_corpus, local_model_triage, local_model_corpus,
              body_hormonal_homeostasis, m2_myelination_and_catalysis, stem_mitosis_and_apoptosis,
              society_attestation_and_backpressure, genome_evolution_selection,
-             shared_world_locality_and_state, relative_worlds_and_organism_soul]
+             shared_world_locality_and_state, relative_worlds_and_organism_soul,
+             cell_tool_agent, lifecycle_adversity_evolution]
 
 
 def run_suite(*, live: bool = False) -> dict[str, Any]:

@@ -6,14 +6,17 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
+from .agent_cell import AgentCell
 from .apps.caretaker import LABELS, LABEL_SCHEMA, Commander, Ledger, drain
 from .brains import Brain, BrainUnavailable, RuleBrain, make_brain
 from .cell import Cell, Context
 from .chemistry import Catalyst, Reaction, ReactionChamber, toxicity_ph
 from .kernel import MAX_INT, Kernel
+from .lifecycle import LifecycleCell, LifecycleState
 from .lineages import Defense, Motor
 from .matter import MatterStore
 from .organ import Organ
+from .organs_tools import ToolOrganRegistry
 from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .world import cell_world, organ_world
@@ -46,6 +49,8 @@ class Genome:
     myelin_min_support: int = 5
     myelin_min_span: int = 5
     myelin_shadow_needed: int = 3
+    max_tool_steps: int = 4
+    max_lifespan: int = 600
 
 
 # ===================================================================== Organ 1: Perception
@@ -334,75 +339,8 @@ class FastSpineReflex(Cell):
 
 
 # ===================================================================== Organ 2: Deliberation
-class CortexReasoner(Cell):
-    """Slow prefrontal cortex inside DeliberationOrgan: dormant during SLEEP_REM."""
-
-    lineage = "reasoning"
-    subscriptions = ("issue.novel", "_organ.deliberation.queued")
-
-    def __init__(
-        self,
-        name: str = "deliberation.cortex",
-        *,
-        brain: Brain,
-        reserve: float = 10.0,
-        character: Character | None = None,
-        **kw: Any,
-    ):
-        kw.setdefault("emits", ["action.label"])
-        kw.setdefault("declassify", True)
-        super().__init__(name, **kw)
-        self.brain = brain
-        self.reserve = reserve
-        self.character = character or Character()
-        self.memory.update(thoughts=0, outages=0, deferred_low_fuel=0, caution_holds=0, energy=0.0, backlog=[], max_backlog=0)
-
-    def _decide(self, ctx: Context, issue: dict[str, Any], hint: str | None = None) -> str:
-        if hint in LABELS:
-            return hint
-        if float(issue.get("risk", 0.0)) >= self.character.max_salient_risk and ctx.trust < Trust.OPERATOR:
-            self.memory["caution_holds"] += 1
-            return "needs-human"
-        if ctx.fuel < self.reserve or ctx.mode == "DORMANT":
-            self.memory["deferred_low_fuel"] += 1
-            return "needs-human"
-        try:
-            thought = self.brain.classify(issue["title"], issue["body"], LABELS)
-        except BrainUnavailable:
-            self.memory["outages"] += 1
-            ctx.emit_gradient("friction", 0.4)
-            return "needs-human"
-        if not ctx.spend(thought.cost, f"brain:{self.brain.name}"):
-            self.memory["deferred_low_fuel"] += 1
-            return "needs-human"
-        self.memory["thoughts"] += 1
-        self.memory["energy"] += thought.cost
-        return thought.label
-
-    def step(self, ctx: Context) -> None:
-        incoming = []
-        for s in ctx.inbox:
-            if s.topic == "_organ.deliberation.queued" and isinstance(s.payload, dict):
-                incoming.append([s.payload["issue"], s.payload.get("hint")])
-            else:
-                incoming.append([s.payload, None])
-        work = self.memory["backlog"] + incoming
-        if ctx.mode == "SLEEP_REM" and not ctx.inbox:
-            self.memory["backlog"] = work
-            return
-        backlog = []
-        for issue, label in work:
-            if ctx.fuel < Kernel.EMIT_COST:
-                backlog.append([issue, label])
-                continue
-            resolved = label if label in LABELS and not isinstance(issue.get("hint_pending"), bool) else self._decide(ctx, issue, hint=label)
-            sent = ctx.emit_declassified(
-                "action.label", {"issue": issue["id"], "label": resolved, "source": "auto"}, LABEL_SCHEMA
-            )
-            if sent is None:
-                backlog.append([issue, resolved])
-        self.memory["backlog"] = backlog
-        self.memory["max_backlog"] = max(self.memory["max_backlog"], len(backlog))
+class CortexReasoner(AgentCell):
+    """Slow prefrontal cortex inside DeliberationOrgan: AgentCell with bounded ReAct tools."""
 
 
 class BurstWorker(Cell):
@@ -656,7 +594,10 @@ class OutcomeSensor(Cell):
         super().__init__(name, **kw)
         self._default_soul = (soul or Soul.create(f"body-{role}", calling=role)).to_dict()
         self._default_character = (character or Character.for_role(role)).to_dict()
-        self._default_anatomy = (anatomy or Anatomy.for_role(role)).to_dict()
+        self._default_anatomy = ToolOrganRegistry.from_anatomy_dict(
+            (anatomy or Anatomy.for_role(role)).to_dict(), role=role
+        ).to_anatomy_dict()
+        self._default_lifecycle = LifecycleState(lineage_root=f"body-{role}", max_lifespan=600).to_dict()
         self.memory.update(
             verified=0,
             failures=0,
@@ -664,6 +605,7 @@ class OutcomeSensor(Cell):
             soul=self._default_soul,
             character=self._default_character,
             anatomy=self._default_anatomy,
+            lifecycle=self._default_lifecycle,
             beliefs={},
         )
 
@@ -671,6 +613,7 @@ class OutcomeSensor(Cell):
         self.memory.setdefault("soul", self._default_soul)
         self.memory.setdefault("character", self._default_character)
         self.memory.setdefault("anatomy", self._default_anatomy)
+        self.memory.setdefault("lifecycle", self._default_lifecycle)
         beliefs = BeliefSystem.from_dict(self.memory.get("beliefs", {}))
         karma = float(self.memory.get("karma", 0.0))
         for s in ctx.inbox:
@@ -789,7 +732,15 @@ def build_body(
         base_regen=cfg["reasoner_regen"] * 2.0,
     )
     deliberation_organ.add_cell(
-        CortexReasoner(brain=brain, reserve=cfg["reasoner_reserve"], character=character),
+        CortexReasoner(
+            brain=brain,
+            reserve=cfg["reasoner_reserve"],
+            character=character,
+            role=cfg["role"],
+            max_tool_steps=genome.max_tool_steps,
+            allowed_labels=genome.allowed_labels,
+            forbidden_verbs=genome.forbidden_verbs,
+        ),
         share=1.0,
     )
     deliberation_organ.add_cell(DeliberationStem(), share=1.0)
@@ -833,21 +784,36 @@ def build_body(
         name="defense",
         in_ports=("action.*",),
         out_ports=("action.*",),
-        energy_pool=fuel * 2.0,
-        base_regen=regen * 2.0,
+        energy_pool=fuel * 2.5,
+        base_regen=regen * 2.5,
     )
     defense_organ.add_cell(
         Defense("defense.guardian", forbidden=genome.forbidden_verbs, guards=("action.*",), **cfg["defense"]),
         share=1.0,
     )
     defense_organ.add_cell(Bloodstream(organs=organs), share=1.0)
+    defense_organ.add_cell(
+        LifecycleCell(
+            "defense.lifecycle",
+            identity=genome.identity,
+            role=genome.role,
+            max_lifespan=genome.max_lifespan,
+            auto_reproduce=bool(cfg.get("auto_reproduce", True)),
+        ),
+        share=0.5,
+    )
     organs["defense"] = defense_organ
 
     for organ in organs.values():
         organ.mount(kernel)
     kernel.cells["action.verifier"].memory["soul"] = soul.to_dict()
     kernel.cells["action.verifier"].memory["character"] = character.to_dict()
-    kernel.cells["action.verifier"].memory["anatomy"] = anatomy.to_dict()
+    kernel.cells["action.verifier"].memory["anatomy"] = ToolOrganRegistry.from_anatomy_dict(
+        anatomy.to_dict(), role=cfg["role"]
+    ).to_anatomy_dict()
+    kernel.cells["action.verifier"].memory["lifecycle"] = LifecycleState(
+        lineage_root=genome.identity, max_lifespan=genome.max_lifespan,
+    ).to_dict()
 
     return kernel, ledger, genome, organs
 
@@ -869,15 +835,29 @@ def body_report(kernel: Kernel, ledger: Ledger, genome: Genome, organs: dict[str
     stem = kernel.cells["deliberation.stem"].memory
     soul_data = verifier.get("soul") or Soul.create(genome.identity, calling=genome.role).to_dict()
     char_data = verifier.get("character") or Character.for_role(genome.role).to_dict()
-    anatomy_data = verifier.get("anatomy") or Anatomy.for_role(genome.role).to_dict()
+    anatomy_data = verifier.get("anatomy") or ToolOrganRegistry.from_anatomy_dict(
+        Anatomy.for_role(genome.role).to_dict(), role=genome.role
+    ).to_anatomy_dict()
+    lifecycle_data = dict(
+        verifier.get("lifecycle") or LifecycleState(lineage_root=genome.identity, max_lifespan=genome.max_lifespan).to_dict()
+    )
     v_total = max(1, verifier["verified"] + verifier["failures"])
     spine_total = reflex["hits"] + reflex["compiled_hits"]
     return {
         "identity": genome.identity,
         "role": genome.role,
+        "true_agent": bool(cortex.get("true_agent", True)),
         "soul": {**soul_data, "karma": float(verifier.get("karma", 0.0))},
         "character": char_data,
         "anatomy": anatomy_data,
+        "lifecycle": lifecycle_data,
+        "agent_cell": {
+            "agent_loops": int(cortex.get("agent_loops", 0)),
+            "tool_calls": int(cortex.get("tool_calls", 0)),
+            "tool_failures": int(cortex.get("tool_failures", 0)),
+            "max_tool_steps": getattr(kernel.cells["deliberation.cortex"], "max_tool_steps", genome.max_tool_steps),
+            "last_trace": list(cortex.get("last_trace", [])),
+        },
         "beliefs": dict(verifier.get("beliefs", {})),
         "relative_worlds": {
             "organs": {name: organ_world(kernel, organ).to_dict() for name, organ in organs.items()},
