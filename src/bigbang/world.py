@@ -246,6 +246,15 @@ _HOME_META: dict[str, tuple[str, str, tuple[float, float, float]]] = {
 }
 
 
+WEATHER_CYCLE: tuple[str, ...] = (
+    "serene",
+    "solar_wind",
+    "scarcity_drought",
+    "entropy_storm",
+    "renewal",
+)
+
+
 def default_zones() -> dict[str, Zone]:
     """Genesis spatial topology connecting Hub, Alpha/Beta Sectors, Playground, and Frontier."""
     return {
@@ -347,6 +356,7 @@ class SharedWorld:
         self.doors: dict[str, dict[str, Any]] = _build_doors(self.zones)
         self.competition: dict[str, Any] | None = None
         self.rewards_log: list[dict[str, Any]] = []
+        self.weather: str = "serene"
         if self.state_path and self.state_path.exists():
             self._load_unlocked(json.loads(self.state_path.read_text(encoding="utf-8")))
 
@@ -395,12 +405,15 @@ class SharedWorld:
         comp = data.get("competition")
         self.competition = dict(comp) if isinstance(comp, dict) else None
         self.rewards_log = list(data.get("rewards_log", []))[-100:]
+        w_val = str(data.get("weather", "serene"))
+        self.weather = w_val if w_val in WEATHER_CYCLE else "serene"
 
     def to_dict(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "tick": self.tick,
                 "next_seq": self._next_seq,
+                "weather": self.weather,
                 "zones": {k: z.to_dict() for k, z in sorted(self.zones.items())},
                 "bodies": {k: dict(v) for k, v in sorted(self.bodies.items())},
                 "entities": {k: e.to_dict() for k, e in sorted(self.entities.items())},
@@ -793,11 +806,26 @@ class SharedWorld:
         return None
 
     def choreograph(self) -> dict[str, Any]:
-        """Advance autonomous world life: periodic trials, door crossings, home rest, and harmony checks."""
+        """Advance autonomous world life: cosmic weather, periodic trials, door crossings, home rest, and harmony checks."""
         with self._lock:
             actions: list[str] = []
+            # 0. Cosmic weather cycle (selection pressure across habitats)
+            prev_weather = self.weather
+            self.weather = WEATHER_CYCLE[(self.tick // 8) % len(WEATHER_CYCLE)]
+            if self.weather != prev_weather:
+                self._log("weather_shift", weather=self.weather, zone="hub")
+                actions.append(f"weather:{self.weather}")
+            for zone in self.zones.values():
+                if self.weather == "scarcity_drought":
+                    zone.energy_reserve = round(max(100.0, zone.energy_reserve - 18.0), 3)
+                elif self.weather == "entropy_storm":
+                    zone.ambient_entropy = round(zone.ambient_entropy + 0.35, 4)
+                    zone.hazard = round(min(0.45, zone.hazard + 0.04), 4)
+                elif self.weather in ("solar_wind", "renewal"):
+                    zone.energy_reserve = round(min(zone.max_energy, zone.energy_reserve + 15.0), 3)
+
             if not self.bodies:
-                return {"tick": self.tick, "actions": actions}
+                return {"tick": self.tick, "weather": self.weather, "actions": actions}
 
             trial_titles = (
                 "Starlight Harmony Trial",
@@ -868,7 +896,7 @@ class SharedWorld:
                         break
 
             self.save()
-            return {"tick": self.tick, "actions": actions}
+            return {"tick": self.tick, "weather": self.weather, "actions": actions}
 
     def places_snapshot(self) -> dict[str, Any]:
         """Return structured 3D places (lands, homes, playgrounds, paths, doors) and trials."""
@@ -944,6 +972,7 @@ class SharedWorld:
             places = self.places_snapshot()
             return {
                 "tick": self.tick,
+                "weather": self.weather,
                 "zones": {k: z.to_dict() for k, z in sorted(self.zones.items())},
                 "bodies": {k: dict(v) for k, v in sorted(self.bodies.items())},
                 "entities_total": len(self.entities),

@@ -26,7 +26,9 @@ from .apps.sensors import collect_host_snapshot
 from .body import Genome, build_body
 from .evolution import evolve_generation
 from .kernel import Kernel
+from .lifecycle import LifecycleCell, LifecycleState
 from .organ import Organ
+from .organs_tools import ToolOrganRegistry
 from .runtime import StateDir
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .world import (
@@ -664,13 +666,31 @@ def _being_from_snapshot(
         body_id, zone, walk_state, home_info, zones_map or {}, slot_index, slot_total, wb, world_tick,
     )
 
-    anatomy = Anatomy.from_dict(anat_raw).to_dict()
+    anatomy = ToolOrganRegistry.from_anatomy_dict(anat_raw, role=role).to_anatomy_dict()
     if walk_state == "resting_home":
         for part in ("eyes", "tongue", "hands", "legs"):
             anatomy[part]["active"] = False
         anatomy["ears"]["active"] = True
     elif walk_state == "guarding":
         anatomy["legs"]["active"] = False
+
+    cortex = cells.get("deliberation.cortex", {}).get("memory", {})
+    agent_cell = {
+        "true_agent": True,
+        "agent_loops": int(cortex.get("agent_loops", 0)),
+        "tool_calls": int(cortex.get("tool_calls", 0)),
+        "tool_failures": int(cortex.get("tool_failures", 0)),
+        "last_thought": str(cortex.get("last_thought", "")),
+        "last_trace": list(cortex.get("last_trace", []))[-4:],
+    }
+    lc_raw = verifier.get("lifecycle")
+    if isinstance(lc_raw, dict) and lc_raw:
+        lifecycle = LifecycleState.from_dict(lc_raw, default_root=body_id).to_dict()
+    else:
+        lifecycle = LifecycleState(
+            lineage_root=body_id,
+            age_ticks=int(snap.get("tick", 0)),
+        ).to_dict()
 
     belief_items = []
     for prop, bdata in sorted(beliefs_raw.items()):
@@ -706,6 +726,9 @@ def _being_from_snapshot(
             "altruism": round(float(char_raw.get("altruism", 0.75)), 3),
         },
         "anatomy": anatomy,
+        "true_agent": True,
+        "lifecycle": lifecycle,
+        "agent_cell": agent_cell,
         "home": {"id": home_info["id"], "name": home_info["name"], "zone": home_info["zone"]},
         "location": location,
         "honor": int(wb.get("honor", 0)),
@@ -801,6 +824,13 @@ def _story_from_world_events(events: list[dict[str, Any]], entities_by_id: dict[
                 else f"The {did.replace('door:', '').replace(':', '–')} doorway opened wide in warm welcome."
             )
             tone = "alert" if state == "guarded" else "calm"
+        elif etype == "weather_shift":
+            w_raw = str(ev.get("weather", ev.get("to", "serene")))
+            w_to = w_raw.replace("_", " ")
+            who = "The Sky"
+            where = "The Horizon"
+            sentence = f"Cosmic weather shifted gently into {w_to}, reshaping endurance across the sanctuary."
+            tone = "alert" if w_raw in ("scarcity_drought", "entropy_storm") else "calm"
         if sentence:
             beats.append({
                 "id": f"w-{tick}-{idx}-{etype}",
@@ -1410,6 +1440,7 @@ class ObservatoryBackend:
             "world": {
                 "tick": tick,
                 "daylight": daylight,
+                "weather": str(summary.get("weather", "serene")),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1764,6 +1795,9 @@ class ObservatoryBackend:
             },
             "character": target["character"],
             "anatomy": target["anatomy"],
+            "true_agent": bool(target.get("true_agent", True)),
+            "lifecycle": target.get("lifecycle", {}),
+            "agent_cell": target.get("agent_cell", {}),
             "home": target["home"],
             "location": target["location"],
             "honor": target["honor"],
@@ -1915,11 +1949,26 @@ class ObservatoryBackend:
         if cleaned_kind == "evolve":
             role = "general"
             tick = 0
+            lc_after: dict[str, Any] | None = None
+            target_bid = body_id
             if self.source_mode == "demo" and self._demo_world is not None:
                 with self.lock:
                     tick = self._demo_world.tick
-                    if body_id and body_id in self._demo_beings:
-                        role = self._demo_beings[body_id].role
+                    if not target_bid or target_bid not in self._demo_beings:
+                        target_bid = next(iter(self._demo_beings), "")
+                    if target_bid and target_bid in self._demo_beings:
+                        demo_b = self._demo_beings[target_bid]
+                        role = demo_b.role
+                        verifier_cell = demo_b.kernel.cells.get("action.verifier")
+                        if verifier_cell is not None:
+                            lc_cell = demo_b.kernel.cells.get("defense.lifecycle")
+                            if not isinstance(lc_cell, LifecycleCell):
+                                lc_cell = LifecycleCell(identity=target_bid, role=role)
+                            lc_after = lc_cell.force_evolve(
+                                verifier_cell.memory,
+                                tick,
+                                reason=cleaned_spark or "observatory-pulse",
+                            ).to_dict()
             elif self.world_url:
                 try:
                     summary = WorldClient(self.world_url, timeout=2.0).summary()
@@ -1934,15 +1983,20 @@ class ObservatoryBackend:
                 seed_genome, generations=1, population_size=2, seed=tick + 7,
             )
             best_score = max((h.get("fitness", 0.0) for h in history), default=90.0)
+            lc_clause = (
+                f" Generation {lc_after['generation']} ({lc_after['stage']}, {lc_after['mutations_count']} mutations) adapted cleanly."
+                if lc_after
+                else ""
+            )
             insight = (
                 f"A gentle trait trial for {role} found calm harmony "
-                f"(balance score {best_score:.1f}, zero safety breaches) with steady memory rhythm."
+                f"(balance score {best_score:.1f}, zero safety breaches) with steady memory rhythm.{lc_clause}"
             )
             with self._cache_lock:
                 beat = {
                     "id": f"evo-{tick}-{len(self._evolution_insights) + 1}",
                     "tick": tick,
-                    "who": "The Sanctuary",
+                    "who": being_display_name(target_bid, role) if target_bid else "The Sanctuary",
                     "where": "Tapestry of Traits",
                     "sentence": insight,
                     "tone": "curious",
@@ -1956,6 +2010,7 @@ class ObservatoryBackend:
                 "ok": True,
                 "kind": "evolve",
                 "insight": insight,
+                "lifecycle": lc_after,
                 "champion": {
                     "identity": champion.identity,
                     "role": champion.role,

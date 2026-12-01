@@ -1179,6 +1179,47 @@ body {
   border-color: rgba(79, 227, 193, 0.18);
 }
 
+.lifecycle-section {
+  background: linear-gradient(155deg, rgba(96, 217, 246, 0.09), rgba(167, 139, 250, 0.06));
+  border-color: rgba(96, 217, 246, 0.22);
+}
+
+.lifecycle-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.lifecycle-head-row .section-label {
+  margin: 0;
+}
+
+.true-agent-badge {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--cyan-breath);
+  background: rgba(96, 217, 246, 0.12);
+  border: 1px solid rgba(96, 217, 246, 0.28);
+}
+
+.lifespan-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+}
+
+.lifespan-fill {
+  background: linear-gradient(90deg, var(--emerald-flow), var(--soul-amber));
+}
+
 .soul-section {
   background: linear-gradient(155deg, rgba(246, 196, 109, 0.09), rgba(167, 139, 250, 0.06));
   border-color: rgba(246, 196, 109, 0.18);
@@ -1224,6 +1265,16 @@ body {
   font-size: 0.77rem;
   line-height: 1.4;
   color: var(--text-secondary);
+}
+
+.anatomy-tool-meta {
+  margin: 6px 0 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .honor-ledger {
