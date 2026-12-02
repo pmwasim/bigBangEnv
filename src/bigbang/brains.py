@@ -374,7 +374,8 @@ ROLE_MODELS: dict[str, str] = {
     "planner": "qwen2.5:7b",
     "auditor": "qwen2.5:7b",
     "arbiter": "qwen2.5:7b",
-    "artisan": "qwen2.5:7b",
+    "artisan": "qwen2.5-coder:7b",
+    "coder": "qwen2.5-coder:7b",
 }
 
 
@@ -407,6 +408,7 @@ class RemoteBrain:
         *,
         model: str,
         max_tokens: int = 128,
+        timeout: float | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         import urllib.request
 
@@ -417,6 +419,7 @@ class RemoteBrain:
             "response_format": {"type": "json_object"},
             "messages": messages,
         }
+        req_timeout = self.timeout if timeout is None else (self.timeout if self.timeout < 1.0 else max(self.timeout, float(timeout)))
         req = urllib.request.Request(
             f"{self.url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -424,7 +427,7 @@ class RemoteBrain:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 raw_resp = json.loads(resp.read().decode("utf-8"))
             content = str(raw_resp["choices"][0]["message"]["content"])
             try:
@@ -516,6 +519,108 @@ class RemoteBrain:
             "findings": findings,
             "gaps": gaps,
             "confidence": round(conf, 3),
+            "model": target_model,
+        }
+
+    def plan(
+        self,
+        goal: str,
+        evidence: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Produce a bounded multi-step implementation plan grounded in supplied workspace evidence."""
+        target_model = model or self.model
+        formatted_evidence = [
+            {
+                "path": str(ev.get("path", "")),
+                "line": int(ev.get("line", 1)),
+                "excerpt": str(ev.get("excerpt", ""))[:600],
+            }
+            for ev in evidence[:8]
+        ]
+        sys_msg = (
+            "You are a disciplined software planner for bigBangEnv. "
+            "Produce a concise, bounded plan strictly grounded in the workspace evidence. "
+            "Reply with a single JSON object containing keys: "
+            '"summary" (string), "steps" (list of {"id": int, "title": string, "target_file": string, '
+            '"action": "edit"|"create"|"verify", "acceptance": string}), '
+            '"risk" (number 0.0-1.0), and "confidence" (number 0.0-1.0).'
+        )
+        user_msg = json.dumps({"goal": goal, "evidence": formatted_evidence}, ensure_ascii=False)
+        data, _ = self._post_json_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+            model=target_model,
+            max_tokens=512,
+            timeout=30.0,
+        )
+        raw_steps = data.get("steps") or []
+        steps: list[dict[str, Any]] = []
+        if isinstance(raw_steps, list):
+            for idx, item in enumerate(raw_steps[:6], start=1):
+                if isinstance(item, dict) and item.get("title"):
+                    action = str(item.get("action", "edit")).lower()
+                    if action not in ("edit", "create", "verify"):
+                        action = "edit"
+                    steps.append({
+                        "id": int(item.get("id", idx)),
+                        "title": str(item.get("title", ""))[:160],
+                        "target_file": str(item.get("target_file", ""))[:160],
+                        "action": action,
+                        "acceptance": str(item.get("acceptance", ""))[:200],
+                    })
+        try:
+            risk = max(0.0, min(1.0, float(data.get("risk", 0.25))))
+        except (TypeError, ValueError):
+            risk = 0.25
+        try:
+            conf = max(0.0, min(1.0, float(data.get("confidence", 0.75))))
+        except (TypeError, ValueError):
+            conf = 0.75
+        return {
+            "summary": str(data.get("summary", ""))[:500] or f"Execution plan prepared for: {goal[:100]}",
+            "steps": steps,
+            "risk": round(risk, 3),
+            "confidence": round(conf, 3),
+            "model": target_model,
+        }
+
+    def generate_patch(
+        self,
+        step: dict[str, Any],
+        file_excerpt: str,
+        *,
+        model: str = "qwen2.5-coder:7b",
+    ) -> dict[str, Any]:
+        """Generate a surgical target/replacement edit or file creation patch for a single plan step."""
+        target_model = model or "qwen2.5-coder:7b"
+        sys_msg = (
+            "You are a surgical Python coder for bigBangEnv. Never weaken security or Trust laws. "
+            "Produce a minimal, valid edit for the given plan step and current file excerpt. "
+            "Reply with a single JSON object containing keys: "
+            '"rel_path" (string), "action" ("edit"|"create"), "target" (exact substring to replace when editing), '
+            '"replacement" (replacement text or full file content when creating), and "rationale" (string).'
+        )
+        user_msg = json.dumps({"step": step, "file_excerpt": file_excerpt[:2400]}, ensure_ascii=False)
+        data, _ = self._post_json_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+            model=target_model,
+            max_tokens=768,
+            timeout=35.0,
+        )
+        rel_path = str(data.get("rel_path") or step.get("target_file") or "").strip()[:200]
+        action = str(data.get("action") or step.get("action") or "edit").lower()
+        if action not in ("edit", "create"):
+            action = "edit"
+        replacement = str(data.get("replacement", ""))
+        if not rel_path or not replacement:
+            raise BrainUnavailable("incomplete patch generated by coder model")
+        return {
+            "rel_path": rel_path,
+            "action": action,
+            "target": str(data.get("target", "")),
+            "replacement": replacement,
+            "rationale": str(data.get("rationale", ""))[:240],
             "model": target_model,
         }
 

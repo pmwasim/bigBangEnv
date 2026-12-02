@@ -146,7 +146,7 @@ def run_research(
     if llm_brain is None:
         llm_url = os.environ.get("BIGBANG_LLM_URL", "").strip()
         if llm_url:
-            llm_brain = RemoteBrain(llm_url, model=selected_model, timeout=10.0)
+            llm_brain = RemoteBrain(llm_url, model=selected_model, timeout=30.0)
 
     synthesis_mode = "deterministic"
     synth: dict[str, Any] | None = None

@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -24,11 +25,13 @@ from typing import Any
 from .apps.caretaker import Host, Ledger
 from .apps.sensors import collect_host_snapshot
 from .body import Genome, build_body
+from .coding import run_plan_and_code
 from .evolution import crossover_genomes, evolve_generation
 from .kernel import Kernel
 from .lifecycle import LifecycleCell, LifecycleState, crossover_characters
 from .organ import Organ
 from .organs_tools import ToolOrganRegistry
+from .planning import create_plan
 from .research import run_research
 from .runtime import StateDir
 from .soul import Anatomy, BeliefSystem, Character, Soul
@@ -994,6 +997,8 @@ class ObservatoryBackend:
         self._machine_cache: dict[str, Any] | None = None
         self._evolution_insights: list[dict[str, Any]] = []
         self._research_briefs: list[dict[str, Any]] = []
+        self._plan_briefs: list[dict[str, Any]] = []
+        self._code_reports: list[dict[str, Any]] = []
         self._stop_event = threading.Event()
         self._sim_thread: threading.Thread | None = None
         self._incus_poller_thread: threading.Thread | None = None
@@ -1439,6 +1444,8 @@ class ObservatoryBackend:
         with self._cache_lock:
             evo_recent = list(self._evolution_insights[-8:])
             briefs_recent = list(self._research_briefs[-8:])
+            plans_recent = list(self._plan_briefs[-8:])
+            code_recent = list(self._code_reports[-8:])
             cache_age_s = (
                 round(max(0.0, time.monotonic() - self._incus_cache_ts), 2)
                 if self._incus_has_polled and self._incus_cache_ts > 0.0
@@ -1469,6 +1476,8 @@ class ObservatoryBackend:
                 "offspring": list(summary.get("offspring", [])),
                 "lineage_events": list(summary.get("lineage_events", [])),
                 "research_briefs": briefs_recent,
+                "plan_briefs": plans_recent,
+                "code_reports": code_recent,
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1918,7 +1927,7 @@ class ObservatoryBackend:
         cleaned_kind = kind.strip().lower()
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
-            "move", "door", "evolve", "train", "breed", "research",
+            "move", "door", "evolve", "train", "breed", "research", "plan", "code",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2289,6 +2298,113 @@ class ObservatoryBackend:
                 "research_brief": stored_brief,
                 "acknowledgment": brief["summary"],
                 "spoken_reply": brief["summary"],
+                "world_tick": tick,
+            }
+
+        if cleaned_kind in ("plan", "code"):
+            goal = cleaned_spark or (
+                "Outline safe next improvements for SharedWorld and Body cells"
+                if cleaned_kind == "plan"
+                else "Add a small verified sandbox helper module"
+            )
+            tick = 0
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    tick = self._demo_world.tick
+            elif self.world_url:
+                try:
+                    tick = int(WorldClient(self.world_url, timeout=2.0).summary().get("tick", 0))
+                except Exception:
+                    pass
+            else:
+                with self.lock:
+                    tick = SharedWorld(state_path=self.world_state_path).tick
+
+            candidate_root = Path(__file__).resolve().parents[2]
+            root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
+
+            if cleaned_kind == "plan":
+                plan = create_plan(goal, root_dir=root_dir, role="planner")
+                stored_plan = {
+                    "id": f"plan-{tick}-{len(self._plan_briefs) + 1}",
+                    "tick": tick,
+                    "zone": zone,
+                    **plan,
+                }
+                with self._cache_lock:
+                    self._plan_briefs.append(stored_plan)
+                    if len(self._plan_briefs) > 12:
+                        del self._plan_briefs[:-12]
+                    self._evolution_insights.append({
+                        "id": stored_plan["id"],
+                        "tick": tick,
+                        "who": f"Planner ({plan['target_model']})",
+                        "where": zone_label(zone),
+                        "sentence": plan["summary"],
+                        "tone": "curious",
+                    })
+                    if len(self._evolution_insights) > 12:
+                        del self._evolution_insights[:-12]
+                return {
+                    "ok": True,
+                    "kind": "plan",
+                    "plan_brief": stored_plan,
+                    "acknowledgment": plan["summary"],
+                    "spoken_reply": plan["summary"],
+                    "world_tick": tick,
+                }
+
+            # kind == "code": always execute inside an isolated temporary sandbox copy (never mutating live repo)
+            with tempfile.TemporaryDirectory(prefix="bigbang-code-sandbox-") as tmp_sb:
+                sb_root = Path(tmp_sb)
+                src_sub = root_dir / "src" / "bigbang"
+                if src_sub.is_dir():
+                    shutil.copytree(
+                        src_sub,
+                        sb_root / "src" / "bigbang",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", ".venv", "*.pem", "*.key", ".env*"),
+                    )
+                if (root_dir / "README.md").is_file():
+                    shutil.copy2(root_dir / "README.md", sb_root / "README.md")
+                code_res = run_plan_and_code(
+                    goal,
+                    workspace_dir=sb_root,
+                    apply=True,
+                    verify=True,
+                    rollback_on_fail=True,
+                )
+            stored_code = {
+                "id": f"code-{tick}-{len(self._code_reports) + 1}",
+                "tick": tick,
+                "zone": zone,
+                "sandbox": True,
+                **code_res,
+            }
+            verdict = "PASSED" if code_res["verification"]["passed"] else "FAILED"
+            ack = (
+                f"Sandbox code run {verdict} ({len(code_res['edits'])} edit(s), "
+                f"rolled_back={code_res['rolled_back']}, model={code_res['model_used']})."
+            )
+            with self._cache_lock:
+                self._code_reports.append(stored_code)
+                if len(self._code_reports) > 12:
+                    del self._code_reports[:-12]
+                self._evolution_insights.append({
+                    "id": stored_code["id"],
+                    "tick": tick,
+                    "who": f"Artisan Coder ({code_res['coder_model']})",
+                    "where": zone_label(zone),
+                    "sentence": ack,
+                    "tone": "warm" if code_res["verification"]["passed"] else "alert",
+                })
+                if len(self._evolution_insights) > 12:
+                    del self._evolution_insights[:-12]
+            return {
+                "ok": True,
+                "kind": "code",
+                "code_report": stored_code,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
                 "world_tick": tick,
             }
 

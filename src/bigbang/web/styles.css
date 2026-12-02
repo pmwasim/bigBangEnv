@@ -586,6 +586,21 @@ body {
   background: rgba(96, 217, 246, 0.12);
 }
 
+.research-cite.is-emerald {
+  color: var(--emerald-flow);
+  background: rgba(79, 227, 193, 0.14);
+}
+
+.research-cite.is-amber {
+  color: var(--soul-gold);
+  background: rgba(246, 196, 109, 0.14);
+}
+
+.research-cite.is-coral {
+  color: var(--coral-turbulence);
+  background: rgba(251, 138, 112, 0.15);
+}
+
 .podium-list,
 .podium-rewards-list {
   display: flex;

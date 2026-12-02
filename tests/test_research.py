@@ -42,9 +42,12 @@ def test_role_models_and_routing() -> None:
     for fast in ("sentinel", "triage", "executor", "general"):
         assert ROLE_MODELS[fast] == "qwen2.5:1.5b"
         assert model_for_role(fast) == "qwen2.5:1.5b"
-    for deep in ("scout", "weaver", "planner", "auditor", "arbiter", "artisan"):
+    for deep in ("scout", "weaver", "planner", "auditor", "arbiter"):
         assert ROLE_MODELS[deep] == "qwen2.5:7b"
         assert model_for_role(deep) == "qwen2.5:7b"
+    for coder_role in ("artisan", "coder"):
+        assert ROLE_MODELS[coder_role] == "qwen2.5-coder:7b"
+        assert model_for_role(coder_role) == "qwen2.5-coder:7b"
     assert model_for_role("scout", override="qwen2.5:14b") == "qwen2.5:14b"
 
 

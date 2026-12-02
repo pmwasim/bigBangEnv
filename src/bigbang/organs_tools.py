@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,8 @@ def _resolve_safe_path(root_dir: str | Path, target_rel: str = ".") -> tuple[Pat
         rel = resolved.relative_to(root)
     except Exception:
         return None, None, "symlink_or_root_escape_blocked"
+    if ".git" in rel.parts or ".git" in candidate_input.parts:
+        return None, None, "git_internal_blocked"
     if rel != Path(".") and _is_secret_rel_path(rel):
         return None, None, "secret_file_blocked"
     if _is_secret_rel_path(candidate_input):
@@ -444,6 +448,176 @@ class ToolOrganRegistry:
             "model_used": str(model_used),
         }
 
+    # ------------------------------------------------------------ Sandboxed Coding & Verification Tools
+    def apply_edit(
+        self,
+        *,
+        rel_path: str,
+        target: str,
+        replacement: str,
+        workspace_dir: str = ".",
+    ) -> dict[str, Any]:
+        """Hands coding tool: apply an exact single replacement inside confined workspace_dir."""
+        root, target_path, err = _resolve_safe_path(workspace_dir, rel_path)
+        if err or root is None or target_path is None or not target_path.exists() or not target_path.is_file():
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "apply_edit", "reason": err or "not_found"}
+        if not target:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "apply_edit", "reason": "empty_target"}
+        try:
+            original = target_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "apply_edit", "reason": str(exc)}
+        if target not in original:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "apply_edit", "reason": "target_not_found"}
+
+        updated = original.replace(target, replacement, 1)
+        target_path.write_text(updated, encoding="utf-8")
+        rel = target_path.relative_to(root).as_posix()
+        self.states["hands"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "hands",
+            "tool": "apply_edit",
+            "rel_path": rel,
+            "backup": {
+                "action": "edit",
+                "rel_path": rel,
+                "previous_content": original,
+                "existed": True,
+            },
+        }
+
+    def create_file(
+        self,
+        *,
+        rel_path: str,
+        content: str,
+        workspace_dir: str = ".",
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Hands coding tool: safely create a file inside confined workspace_dir."""
+        root, target_path, err = _resolve_safe_path(workspace_dir, rel_path)
+        if err or root is None or target_path is None:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "create_file", "reason": err or "invalid_path"}
+        existed = target_path.exists()
+        if existed and not overwrite:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "create_file", "reason": "file_exists"}
+        prev = target_path.read_text(encoding="utf-8") if existed and target_path.is_file() else None
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(str(content), encoding="utf-8")
+        rel = target_path.relative_to(root).as_posix()
+        self.states["hands"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "hands",
+            "tool": "create_file",
+            "rel_path": rel,
+            "backup": {
+                "action": "create",
+                "rel_path": rel,
+                "previous_content": prev,
+                "existed": existed,
+            },
+        }
+
+    def rollback_edit(self, *, backup_record: dict[str, Any], workspace_dir: str = ".") -> dict[str, Any]:
+        """Hands coding tool: cleanly restore or remove a file using its backup record."""
+        rel_path = str((backup_record or {}).get("rel_path", "")).strip()
+        if not rel_path:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "rollback_edit", "reason": "missing_rel_path"}
+        root, target_path, err = _resolve_safe_path(workspace_dir, rel_path)
+        if err or root is None or target_path is None:
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "rollback_edit", "reason": err or "invalid_path"}
+        existed = bool(backup_record.get("existed"))
+        prev = backup_record.get("previous_content")
+        if existed and prev is not None:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(str(prev), encoding="utf-8")
+        else:
+            target_path.unlink(missing_ok=True)
+        rel = target_path.relative_to(root).as_posix()
+        self.states["hands"].record(ok=True)
+        return {"ok": True, "organ": "hands", "tool": "rollback_edit", "rel_path": rel, "restored": True}
+
+    def run_checks(
+        self,
+        *,
+        cmd_kind: str = "py_compile",
+        target_path: str = ".",
+        workspace_dir: str = ".",
+    ) -> dict[str, Any]:
+        """Hands verification tool: execute allowlisted shell=False checks (py_compile or pytest)."""
+        kind = str(cmd_kind).strip().lower()
+        if kind not in ("py_compile", "pytest"):
+            self.states["hands"].record(ok=False)
+            return {
+                "ok": False,
+                "organ": "hands",
+                "tool": "run_checks",
+                "cmd_kind": kind,
+                "passed": False,
+                "reason": f"disallowed_check_kind:{kind}",
+            }
+        root, resolved, err = _resolve_safe_path(workspace_dir, target_path)
+        if err or root is None or resolved is None or not resolved.exists():
+            self.states["hands"].record(ok=False)
+            return {
+                "ok": False,
+                "organ": "hands",
+                "tool": "run_checks",
+                "cmd_kind": kind,
+                "passed": False,
+                "reason": err or "target_not_found",
+            }
+
+        if kind == "py_compile":
+            if resolved.is_file():
+                targets = [str(resolved)]
+            else:
+                listed = self.list_workspace_files(root_dir=str(root), sub_path=target_path, extensions=(".py",), limit=60)
+                targets = [str(root / rel) for rel in listed.get("files", [])]
+            if not targets:
+                self.states["hands"].record(ok=True)
+                return {"ok": True, "organ": "hands", "tool": "run_checks", "cmd_kind": kind, "passed": True, "returncode": 0, "output": "no python targets"}
+            cmd = [sys.executable, "-m", "py_compile", *targets]
+        else:
+            cmd = [sys.executable, "-m", "pytest", "-q", str(resolved)]
+
+        env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
+        try:
+            proc = subprocess.run(cmd, cwd=str(root), shell=False, capture_output=True, text=True, timeout=20, env=env)
+            passed = proc.returncode == 0
+            out = (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip()[-1200:]
+            self.states["hands"].record(ok=passed)
+            return {
+                "ok": True,
+                "organ": "hands",
+                "tool": "run_checks",
+                "cmd_kind": kind,
+                "passed": passed,
+                "returncode": proc.returncode,
+                "output": out,
+            }
+        except subprocess.TimeoutExpired:
+            self.states["hands"].record(ok=False)
+            return {
+                "ok": False,
+                "organ": "hands",
+                "tool": "run_checks",
+                "cmd_kind": kind,
+                "passed": False,
+                "returncode": -1,
+                "reason": "check_timeout",
+            }
+
     def run_tool(self, organ_name: str, tool_name: str, **kwargs: Any) -> dict[str, Any]:
         dispatch = {
             ("eyes", "inspect_issue"): self.inspect_issue,
@@ -453,6 +627,10 @@ class ToolOrganRegistry:
             ("eyes", "read_excerpt"): self.read_excerpt,
             ("ears", "listen_signals"): self.listen_signals,
             ("hands", "prepare_action"): self.prepare_action,
+            ("hands", "apply_edit"): self.apply_edit,
+            ("hands", "create_file"): self.create_file,
+            ("hands", "rollback_edit"): self.rollback_edit,
+            ("hands", "run_checks"): self.run_checks,
             ("legs", "route_step"): self.route_step,
             ("tongue", "compose_verdict"): self.compose_verdict,
             ("tongue", "compose_research_brief"): self.compose_research_brief,
