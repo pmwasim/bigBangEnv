@@ -2706,6 +2706,21 @@ function openPlaygroundPopover(anchorEl = competitionBannerEl, { forceOpen = fal
   }
 }
 
+function appendInspectorListItem(listWrap, badgeText, bodyText, toneClass = "") {
+  const card = document.createElement("div");
+  card.className = "research-finding-item";
+  if (badgeText) {
+    const cite = document.createElement("span");
+    cite.className = `research-cite${toneClass ? ` ${toneClass}` : ""}`;
+    cite.textContent = badgeText;
+    card.appendChild(cite);
+  }
+  const body = document.createElement("div");
+  body.textContent = bodyText;
+  card.appendChild(body);
+  listWrap.appendChild(card);
+}
+
 function addPlaceMetaChip(text, toneClass = "") {
   const chip = document.createElement("span");
   chip.className = `honor-chip${toneClass ? ` ${toneClass}` : ""}`;
@@ -2874,23 +2889,13 @@ function openPlaceInspector(hit) {
       listWrap.appendChild(empty);
     } else {
       findings.slice(0, 6).forEach((f) => {
-        const card = document.createElement("div");
-        card.className = "research-finding-item";
         const citeText = typeof f === "string"
           ? ""
           : (f.citation || (f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : ""));
-        if (citeText) {
-          const cite = document.createElement("span");
-          cite.className = "research-cite";
-          cite.textContent = citeText;
-          card.appendChild(cite);
-        }
-        const body = document.createElement("div");
-        body.textContent = typeof f === "string"
+        const bodyText = typeof f === "string"
           ? f
           : (f.detail || f.finding || f.summary || f.excerpt || f.claim || JSON.stringify(f));
-        card.appendChild(body);
-        listWrap.appendChild(card);
+        appendInspectorListItem(listWrap, citeText, bodyText);
       });
     }
     const gaps = Array.isArray(brief.gaps) ? brief.gaps : [];
@@ -2910,13 +2915,140 @@ function openPlaceInspector(hit) {
       });
     }
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "plan" && hit.plan) {
+    const plan = hit.plan;
+    const archived = Array.isArray(state.universe?.world?.plan_briefs)
+      ? state.universe.world.plan_briefs
+      : [];
+    const steps = Array.isArray(plan.steps) ? plan.steps : [];
+    placeEyebrowEl.textContent = "Planning Cell · Action Plan";
+    placeTitleEl.textContent = plan.goal || "Sanctuary Execution Plan";
+    placeStoryEl.textContent =
+      plan.summary ||
+      "Structured multi-step plan synthesized from grounded repository research.";
+
+    addPlaceMetaChip(plan.model_used || "qwen2.5:7b", "is-gold");
+    if (plan.risk != null) {
+      const riskTxt = typeof plan.risk === "number"
+        ? `Risk · ${Math.round(plan.risk <= 1 ? plan.risk * 100 : plan.risk)}%`
+        : `Risk · ${prettifyPhrase(String(plan.risk))}`;
+      addPlaceMetaChip(riskTxt, String(plan.risk).toLowerCase() === "high" ? "is-coral" : "");
+    }
+    addPlaceMetaChip(`${steps.length} ${steps.length === 1 ? "Step" : "Steps"}`);
+    if (plan.confidence != null) {
+      const cRaw = Number(plan.confidence);
+      addPlaceMetaChip(`Confidence · ${Math.round(cRaw <= 1 ? cRaw * 100 : cRaw)}%`);
+    }
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+    if (!steps.length) {
+      const empty = document.createElement("p");
+      empty.className = "horizon-whisper";
+      empty.textContent = "No discrete file steps required for this goal.";
+      listWrap.appendChild(empty);
+    } else {
+      steps.slice(0, 6).forEach((s, idx) => {
+        const badge = `Step ${s.id ?? idx + 1}${s.target_file ? ` · ${s.target_file}` : ""}`;
+        const parts = [s.title || s.action || "Inspect and refine target"];
+        if (s.acceptance) parts.push(`Acceptance: ${s.acceptance}`);
+        appendInspectorListItem(listWrap, badge, parts.join(" — "), "is-amber");
+      });
+    }
+    placeChildrenEl.appendChild(listWrap);
+
+    if (archived.length > 1) {
+      const idx = archived.findIndex((p) => p.goal === plan.goal && p.summary === plan.summary);
+      const prevIdx = idx > 0 ? idx - 1 : archived.length - 1;
+      addPlaceActionBtn("Previous Plan", "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "plan", plan: archived[prevIdx] });
+      });
+    }
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "code" && hit.report) {
+    const report = hit.report;
+    const archived = Array.isArray(state.universe?.world?.code_reports)
+      ? state.universe.world.code_reports
+      : [];
+    const edits = Array.isArray(report.edits) ? report.edits : [];
+    const verification = report.verification || {};
+    const passed = Boolean(verification.passed ?? verification.ok ?? report.passed);
+    const rolledBack = Boolean(report.rolled_back);
+
+    placeEyebrowEl.textContent = "Coding Sandbox · Build & Verify";
+    placeTitleEl.textContent = report.goal || report.plan?.goal || "Sandbox Implementation";
+    placeStoryEl.textContent =
+      report.summary ||
+      report.plan?.summary ||
+      "Executed inside an isolated temporary sandbox copy so the live repository stays untouched.";
+
+    addPlaceMetaChip(report.model_used || "qwen2.5-coder:7b", "is-gold");
+    addPlaceMetaChip(passed ? "Verification · PASSED" : "Verification · FAILED", passed ? "is-gold" : "is-coral");
+    if (rolledBack) addPlaceMetaChip("Rolled Back", "is-coral");
+    addPlaceMetaChip(`${edits.length} ${edits.length === 1 ? "Edit" : "Edits"}`);
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+
+    if (rolledBack) {
+      appendInspectorListItem(
+        listWrap,
+        "Rolled Back",
+        "Sandbox checks failed after editing; automatic rollback restored the workspace cleanly.",
+        "is-coral"
+      );
+    }
+
+    const verLabel = `${passed ? "PASSED" : "FAILED"}${verification.cmd_kind ? ` · ${verification.cmd_kind}` : ""}`;
+    const verDetail = verification.summary || verification.output || verification.stderr || (passed ? "Allowlisted checks passed inside sandbox." : "Checks flagged an issue.");
+    appendInspectorListItem(listWrap, verLabel, String(verDetail).slice(0, 240), passed ? "is-emerald" : "is-coral");
+
+    edits.slice(0, 5).forEach((ed) => {
+      const target = ed.rel_path || ed.path || ed.target_file || "sandbox file";
+      const summary = ed.summary || ed.action || (ed.applied === false ? "Skipped" : "Applied edit cleanly");
+      appendInspectorListItem(listWrap, `Edit · ${target}`, summary, "is-amber");
+    });
+
+    if (!edits.length && Array.isArray(report.plan?.steps)) {
+      report.plan.steps.slice(0, 4).forEach((s, idx) => {
+        appendInspectorListItem(
+          listWrap,
+          `Step ${s.id ?? idx + 1}${s.target_file ? ` · ${s.target_file}` : ""}`,
+          s.title || s.action || "Planned step"
+        );
+      });
+    }
+    placeChildrenEl.appendChild(listWrap);
+
+    if (archived.length > 1) {
+      const idx = archived.findIndex((r) => r.goal === report.goal);
+      const prevIdx = idx > 0 ? idx - 1 : archived.length - 1;
+      addPlaceActionBtn("Previous Build", "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "code", report: archived[prevIdx] });
+      });
+    }
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
   }
 
-  if (hit.type === "zone" && Array.isArray(state.universe?.world?.research_briefs) && state.universe.world.research_briefs.length) {
-    const briefs = state.universe.world.research_briefs;
-    addPlaceActionBtn(`Research Briefs (${briefs.length})`, "ghost-btn small-ghost", () => {
-      openPlaceInspector({ type: "research", brief: briefs[briefs.length - 1] });
-    });
+  if (hit.type === "zone") {
+    const briefs = state.universe?.world?.research_briefs;
+    const plans = state.universe?.world?.plan_briefs;
+    const codes = state.universe?.world?.code_reports;
+    if (Array.isArray(briefs) && briefs.length) {
+      addPlaceActionBtn(`Research Briefs (${briefs.length})`, "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "research", brief: briefs[briefs.length - 1] });
+      });
+    }
+    if (Array.isArray(plans) && plans.length) {
+      addPlaceActionBtn(`Plans (${plans.length})`, "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "plan", plan: plans[plans.length - 1] });
+      });
+    }
+    if (Array.isArray(codes) && codes.length) {
+      addPlaceActionBtn(`Sandbox Builds (${codes.length})`, "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "code", report: codes[codes.length - 1] });
+      });
+    }
   }
 
   placePopoverEl.classList.remove("hidden");
@@ -3381,15 +3513,49 @@ evolveTraitsBtn.addEventListener("click", async () => {
   }
 });
 
+const SPARK_KIND_CONFIG = {
+  curiosity: {
+    placeholder: "Whisper a thought into a habitat…",
+    defaultText: "",
+    progress: () => "Sending your spark across the 3D sanctuary…",
+    ripple: "#f6c46d",
+  },
+  incident: {
+    placeholder: "Whisper a quiet concern into a habitat…",
+    defaultText: "",
+    progress: () => "Sending your spark across the 3D sanctuary…",
+    ripple: "#fb8a70",
+  },
+  train: {
+    placeholder: "Optional training focus (or click Send a Spark)…",
+    defaultText: (zone) => `Agentic training problem in ${prettifyZone(zone)}`,
+    progress: (zone) => `Sending agentic training challenge into ${prettifyZone(zone)}…`,
+    ripple: "#60d9f6",
+  },
+  research: {
+    placeholder: "Ask a question about the codebase or cosmos…",
+    defaultText: () => "Summarize the repository architecture and safety mechanisms",
+    progress: () => "Researching repository evidence with Eyes & Tongue organs…",
+    ripple: "#a78bfa",
+  },
+  plan: {
+    placeholder: "Describe a goal to plan across the codebase…",
+    defaultText: () => "Plan a safe improvement to sanctuary telemetry",
+    progress: () => "Synthesizing a bounded execution plan with Planner (7B)…",
+    ripple: "#f6c46d",
+  },
+  code: {
+    placeholder: "Describe a coding & verification goal (isolated sandbox)…",
+    defaultText: () => "Implement and verify a small improvement in an isolated sandbox",
+    progress: () => "Running Plan → Sandbox Edit → Verification checks…",
+    ripple: "#4fe3c1",
+  },
+};
+
 if (sparkKindEl) {
   sparkKindEl.addEventListener("change", () => {
-    const k = sparkKindEl.value;
-    sparkInputEl.placeholder =
-      k === "research"
-        ? "Ask a question about the codebase or cosmos…"
-        : k === "train"
-          ? "Optional training focus (or click Send a Spark)…"
-          : "Whisper a thought into a habitat…";
+    const cfg = SPARK_KIND_CONFIG[sparkKindEl.value] || SPARK_KIND_CONFIG.curiosity;
+    sparkInputEl.placeholder = cfg.placeholder;
   });
 }
 
@@ -3398,31 +3564,14 @@ sparkForm.addEventListener("submit", async (ev) => {
   const rawMessage = sparkInputEl.value.trim();
   const zone = sparkZoneEl.value || "hub";
   const kind = sparkKindEl?.value || "curiosity";
-  const message =
-    rawMessage ||
-    (kind === "train"
-      ? `Agentic training problem in ${prettifyZone(zone)}`
-      : kind === "research"
-        ? "Summarize the repository architecture and safety mechanisms"
-        : "");
+  const cfg = SPARK_KIND_CONFIG[kind] || SPARK_KIND_CONFIG.curiosity;
+  const message = rawMessage || (typeof cfg.defaultText === "function" ? cfg.defaultText(zone) : cfg.defaultText);
   if (!message) {
     sparkFeedbackEl.textContent = "Whisper a few words first to send a spark.";
     return;
   }
-  sparkFeedbackEl.textContent = kind === "train"
-    ? `Sending agentic training challenge into ${prettifyZone(zone)}…`
-    : kind === "research"
-      ? "Researching repository evidence with Eyes & Tongue organs…"
-      : "Sending your spark across the 3D sanctuary…";
-  const rippleColor =
-    kind === "incident"
-      ? "#fb8a70"
-      : kind === "train"
-        ? "#60d9f6"
-        : kind === "research"
-          ? "#a78bfa"
-          : "#f6c46d";
-  triggerRipple(zone, rippleColor, 1.35);
+  sparkFeedbackEl.textContent = cfg.progress(zone);
+  triggerRipple(zone, cfg.ripple, 1.35);
   triggerFilament("hub", zone, "#ffdfa3");
   playHarmonicChime("spark");
 
@@ -3437,11 +3586,22 @@ sparkForm.addEventListener("submit", async (ev) => {
       throw new Error(result.error || "Pulse paused");
     }
     sparkInputEl.value = "";
-    const brief = result.research_brief;
-    if (kind === "research" && brief) {
+    if (kind === "research" && result.research_brief) {
+      const brief = result.research_brief;
       sparkFeedbackEl.textContent =
         `Research brief (${brief.model_used || "grounded"}): ${brief.summary || result.acknowledgment || "Completed."}`;
       openPlaceInspector({ type: "research", brief });
+    } else if (kind === "plan" && result.plan_brief) {
+      const plan = result.plan_brief;
+      sparkFeedbackEl.textContent =
+        `Plan ready (${plan.model_used || "planner"}): ${plan.summary || result.acknowledgment || "Structured steps ready."}`;
+      openPlaceInspector({ type: "plan", plan });
+    } else if (kind === "code" && result.code_report) {
+      const report = result.code_report;
+      const passed = Boolean(report.verification?.passed ?? report.verification?.ok ?? report.passed);
+      sparkFeedbackEl.textContent =
+        `Sandbox build ${passed ? "PASSED" : "FAILED"}${report.rolled_back ? " (Rolled Back)" : ""} (${report.model_used || "coder"}).`;
+      openPlaceInspector({ type: "code", report });
     } else {
       sparkFeedbackEl.textContent =
         result.acknowledgment || result.story || `Your spark now glows inside ${prettifyZone(zone)}.`;

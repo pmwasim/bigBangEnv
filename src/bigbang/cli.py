@@ -149,6 +149,34 @@ def cmd_research(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_plan(args: argparse.Namespace) -> int:
+    from .planning import create_plan
+
+    plan = create_plan(args.goal, root_dir=args.root, role=args.role, model_override=args.model)
+    _print(plan)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh, indent=2, default=str)
+    return 0
+
+
+def cmd_code(args: argparse.Namespace) -> int:
+    from .coding import run_plan_and_code
+
+    report = run_plan_and_code(
+        args.goal,
+        workspace_dir=args.workspace,
+        apply=not args.no_apply,
+        verify=True,
+        rollback_on_fail=True,
+    )
+    _print(report)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2, default=str)
+    return 0 if report["passed"] else 1
+
+
 def cmd_probe(args: argparse.Namespace) -> int:
     from .apps.sensors import collect_host_snapshot, emit_probe_files, snapshot_to_signals
 
@@ -336,6 +364,21 @@ def build_parser() -> argparse.ArgumentParser:
     rs_cmd.add_argument("--model", help="optional explicit model override")
     rs_cmd.add_argument("--out", help="optional JSON output path")
     rs_cmd.set_defaults(func=cmd_research)
+
+    pl_cmd = sub.add_parser("plan", help="generate a grounded multi-step plan from workspace research")
+    pl_cmd.add_argument("--goal", required=True, help="planning goal or feature description")
+    pl_cmd.add_argument("--root", default=".", help="workspace root directory")
+    pl_cmd.add_argument("--role", default="planner", help="role for model routing (default: planner -> qwen2.5:7b)")
+    pl_cmd.add_argument("--model", help="optional explicit model override")
+    pl_cmd.add_argument("--out", help="optional JSON output path")
+    pl_cmd.set_defaults(func=cmd_plan)
+
+    cd_cmd = sub.add_parser("code", help="run Research -> Plan -> Code -> Verify -> Auto-Rollback inside workspace")
+    cd_cmd.add_argument("--goal", required=True, help="coding goal or change description")
+    cd_cmd.add_argument("--workspace", required=True, help="confined workspace directory to edit & verify")
+    cd_cmd.add_argument("--no-apply", action="store_true", help="dry-run without applying edits")
+    cd_cmd.add_argument("--out", help="optional JSON output path")
+    cd_cmd.set_defaults(func=cmd_code)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")
