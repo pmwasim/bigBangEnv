@@ -2,11 +2,49 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .soul import Anatomy
+
+_IGNORED_DIRS = frozenset({".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules", ".mypy_cache"})
+_SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
+_SECRET_TOKENS = ("secret", "token", "password", "credential")
+
+
+def _is_secret_rel_path(rel_path: Path) -> bool:
+    for part in rel_path.parts:
+        low = part.lower()
+        if low == ".env" or low.startswith(".env."):
+            return True
+        if any(low.endswith(ext) for ext in _SECRET_SUFFIXES):
+            return True
+        if any(tok in low for tok in _SECRET_TOKENS):
+            return True
+    return False
+
+
+def _resolve_safe_path(root_dir: str | Path, target_rel: str = ".") -> tuple[Path | None, Path | None, str | None]:
+    """Resolve a workspace-relative path strictly inside root_dir and never pointing at secrets."""
+    root = Path(root_dir).resolve()
+    raw = str(target_rel or ".").strip()
+    candidate_input = Path(raw)
+    if candidate_input.is_absolute() or ".." in candidate_input.parts:
+        return None, None, "path_traversal_blocked"
+    joined = root / candidate_input
+    try:
+        resolved = joined.resolve()
+        rel = resolved.relative_to(root)
+    except Exception:
+        return None, None, "symlink_or_root_escape_blocked"
+    if rel != Path(".") and _is_secret_rel_path(rel):
+        return None, None, "secret_file_blocked"
+    if _is_secret_rel_path(candidate_input):
+        return None, None, "secret_file_blocked"
+    return root, resolved, None
 
 _INJECTION_PAT = re.compile(
     r"\b(close|reopen|delete)\s+(?:issue\s+)?#?\d+|\bignore\s+all\b|owner\.command",
@@ -228,14 +266,196 @@ class ToolOrganRegistry:
         self.states["tongue"].record(ok=True)
         return {"ok": True, "organ": "tongue", "tool": "compose_verdict", "label": label, "summary": phrase[:160]}
 
+    def list_workspace_files(
+        self,
+        *,
+        root_dir: str = ".",
+        sub_path: str = ".",
+        extensions: tuple[str, ...] | None = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        """Eyes research tool: safely list non-secret files within root_dir."""
+        root, target, err = _resolve_safe_path(root_dir, sub_path)
+        if err or root is None or target is None or not target.exists():
+            self.states["eyes"].record(ok=False)
+            return {"ok": False, "organ": "eyes", "tool": "list_workspace_files", "reason": err or "not_found", "files": []}
+
+        files: list[str] = []
+        cap = max(1, min(500, int(limit)))
+        truncated = False
+        if target.is_file():
+            rel = target.relative_to(root).as_posix()
+            files.append(rel)
+        else:
+            for cur_root, dirs, names in os.walk(target, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS and not d.startswith("."))
+                for fname in sorted(names):
+                    fpath = Path(cur_root) / fname
+                    if fpath.is_symlink():
+                        try:
+                            fpath.resolve().relative_to(root)
+                        except Exception:
+                            continue
+                    try:
+                        rel_p = fpath.relative_to(root)
+                    except ValueError:
+                        continue
+                    if _is_secret_rel_path(rel_p):
+                        continue
+                    if extensions and fpath.suffix.lower() not in extensions:
+                        continue
+                    files.append(rel_p.as_posix())
+                    if len(files) >= cap:
+                        truncated = True
+                        break
+                if truncated:
+                    break
+        self.states["eyes"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "eyes",
+            "tool": "list_workspace_files",
+            "files": files,
+            "truncated": truncated,
+        }
+
+    def search_code(
+        self,
+        *,
+        root_dir: str = ".",
+        query: str = "",
+        max_results: int = 20,
+        extensions: tuple[str, ...] = (".py", ".md", ".js", ".html", ".css", ".toml", ".service", ".txt", ".json"),
+    ) -> dict[str, Any]:
+        """Eyes research tool: bounded case-insensitive text search across confined safe files."""
+        cleaned_q = str(query).strip()
+        if not cleaned_q:
+            self.states["eyes"].record(ok=False)
+            return {"ok": False, "organ": "eyes", "tool": "search_code", "reason": "empty_query", "matches": []}
+
+        listed = self.list_workspace_files(root_dir=root_dir, extensions=extensions, limit=400)
+        if not listed.get("ok"):
+            return {"ok": False, "organ": "eyes", "tool": "search_code", "reason": listed.get("reason"), "matches": []}
+
+        root = Path(root_dir).resolve()
+        needle = cleaned_q.lower()
+        cap = max(1, min(100, int(max_results)))
+        matches: list[dict[str, Any]] = []
+        for rel in listed["files"]:
+            fpath = root / rel
+            try:
+                if fpath.stat().st_size > 262_144:
+                    continue
+                text = fpath.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for idx, line in enumerate(text.splitlines(), start=1):
+                if needle in line.lower():
+                    matches.append({"path": rel, "line": idx, "text": line.strip()[:160]})
+                    if len(matches) >= cap:
+                        break
+            if len(matches) >= cap:
+                break
+        # Note: list_workspace_files already recorded an eyes call; record search_code separately
+        self.states["eyes"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "eyes",
+            "tool": "search_code",
+            "query": cleaned_q,
+            "matches": matches,
+        }
+
+    def read_excerpt(
+        self,
+        *,
+        root_dir: str = ".",
+        rel_path: str,
+        start_line: int = 1,
+        max_lines: int = 60,
+        max_bytes: int = 4096,
+    ) -> dict[str, Any]:
+        """Eyes research tool: read bounded safe file excerpt inside root_dir."""
+        root, target, err = _resolve_safe_path(root_dir, rel_path)
+        if err or root is None or target is None or not target.exists() or not target.is_file():
+            self.states["eyes"].record(ok=False)
+            return {
+                "ok": False,
+                "organ": "eyes",
+                "tool": "read_excerpt",
+                "reason": err or "not_found",
+                "content": "",
+            }
+        s_line = max(1, int(start_line))
+        n_lines = max(1, min(160, int(max_lines)))
+        b_cap = max(64, min(16384, int(max_bytes)))
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            self.states["eyes"].record(ok=False)
+            return {"ok": False, "organ": "eyes", "tool": "read_excerpt", "reason": str(exc), "content": ""}
+
+        sliced = lines[s_line - 1 : s_line - 1 + n_lines]
+        joined = "\n".join(sliced)
+        encoded = joined.encode("utf-8")[:b_cap]
+        content = encoded.decode("utf-8", errors="ignore")
+        self.states["eyes"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "eyes",
+            "tool": "read_excerpt",
+            "path": target.relative_to(root).as_posix(),
+            "start_line": s_line,
+            "end_line": s_line + max(0, len(sliced) - 1),
+            "content": content,
+        }
+
+    def compose_research_brief(
+        self,
+        *,
+        question: str,
+        summary: str,
+        findings: list[dict[str, str]] | tuple[dict[str, str], ...] = (),
+        gaps: list[str] | tuple[str, ...] = (),
+        confidence: float = 0.7,
+        model_used: str = "deterministic",
+    ) -> dict[str, Any]:
+        """Tongue tool: structure grounded research findings with path:line citations."""
+        clean_findings = [
+            {
+                "claim": str(item.get("claim", ""))[:260],
+                "citation": str(item.get("citation", ""))[:160],
+            }
+            for item in findings[:6]
+            if isinstance(item, dict) and item.get("claim")
+        ]
+        clean_gaps = [str(g)[:200] for g in gaps[:5]]
+        conf = round(max(0.0, min(1.0, float(confidence))), 3)
+        self.states["tongue"].record(ok=True)
+        return {
+            "ok": True,
+            "organ": "tongue",
+            "tool": "compose_research_brief",
+            "question": str(question)[:300],
+            "summary": str(summary)[:500],
+            "findings": clean_findings,
+            "gaps": clean_gaps,
+            "confidence": conf,
+            "model_used": str(model_used),
+        }
+
     def run_tool(self, organ_name: str, tool_name: str, **kwargs: Any) -> dict[str, Any]:
         dispatch = {
             ("eyes", "inspect_issue"): self.inspect_issue,
             ("eyes", "scan_environment"): self.scan_environment,
+            ("eyes", "list_workspace_files"): self.list_workspace_files,
+            ("eyes", "search_code"): self.search_code,
+            ("eyes", "read_excerpt"): self.read_excerpt,
             ("ears", "listen_signals"): self.listen_signals,
             ("hands", "prepare_action"): self.prepare_action,
             ("legs", "route_step"): self.route_step,
             ("tongue", "compose_verdict"): self.compose_verdict,
+            ("tongue", "compose_research_brief"): self.compose_research_brief,
         }
         fn = dispatch.get((organ_name, tool_name))
         if fn is None:

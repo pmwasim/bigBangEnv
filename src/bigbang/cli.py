@@ -133,6 +133,22 @@ def cmd_train(args: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
+def cmd_research(args: argparse.Namespace) -> int:
+    from .research import run_research
+
+    brief = run_research(
+        args.question,
+        root_dir=args.root,
+        role=args.role,
+        model_override=args.model,
+    )
+    _print(brief)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            json.dump(brief, fh, indent=2, default=str)
+    return 0
+
+
 def cmd_probe(args: argparse.Namespace) -> int:
     from .apps.sensors import collect_host_snapshot, emit_probe_files, snapshot_to_signals
 
@@ -312,6 +328,14 @@ def build_parser() -> argparse.ArgumentParser:
     tr_cmd.add_argument("--seed", type=int, default=42)
     tr_cmd.add_argument("--out", help="optional JSON output path")
     tr_cmd.set_defaults(func=cmd_train)
+
+    rs_cmd = sub.add_parser("research", help="run sandboxed read-only workspace research with role-routed synthesis")
+    rs_cmd.add_argument("--question", required=True, help="research question to investigate")
+    rs_cmd.add_argument("--root", default=".", help="workspace root directory to inspect safely")
+    rs_cmd.add_argument("--role", default="scout", help="organism role for model routing (e.g. scout -> qwen2.5:7b)")
+    rs_cmd.add_argument("--model", help="optional explicit model override")
+    rs_cmd.add_argument("--out", help="optional JSON output path")
+    rs_cmd.set_defaults(func=cmd_research)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")

@@ -769,8 +769,18 @@ function focusWorldPoint(wx, wy, wz, minZoom = 2.4, mode = "inspect") {
   updateZoomLabel();
 }
 
-function resetOverview() {
+function syncInspectorOpenClass() {
+  const open = Boolean(placePopoverEl && !placePopoverEl.classList.contains("hidden"));
+  sanctuaryHudEl?.classList.toggle("inspector-open", open);
+}
+
+function closePlacePopover() {
   placePopoverEl?.classList.add("hidden");
+  syncInspectorOpenClass();
+}
+
+function resetOverview() {
+  closePlacePopover();
   state.activePlace = null;
   setCameraMode("iso");
 }
@@ -2690,7 +2700,7 @@ function openPlaygroundPopover(anchorEl = competitionBannerEl, { forceOpen = fal
     voicePillBtn.setAttribute("aria-expanded", "false");
     vitalityPopoverEl.classList.add("hidden");
     vitalityPillBtn.setAttribute("aria-expanded", "false");
-    placePopoverEl.classList.add("hidden");
+    closePlacePopover();
     renderPlaygroundPopover();
     positionPopoverInViewport(playgroundPopoverEl, anchorEl || competitionBannerEl);
   }
@@ -2817,7 +2827,7 @@ function openPlaceInspector(hit) {
 
     addPlaceActionBtn("Send Spark Here", "glow-btn small-glow", () => {
       sparkZoneEl.value = zName;
-      placePopoverEl.classList.add("hidden");
+      closePlacePopover();
       sparkInputEl.focus();
     });
     addPlaceActionBtn("Zoom Closer (3.2x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 3.2));
@@ -2832,9 +2842,85 @@ function openPlaceInspector(hit) {
     (ent.labels || []).forEach((lb) => addPlaceMetaChip(lb));
     addPlaceActionBtn("Zoom Closer (4.2x)", "ghost-btn small-ghost", () => focusWorldPoint(hit.wx, hit.wy, hit.wz, 4.2));
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "research" && hit.brief) {
+    const brief = hit.brief;
+    const archived = Array.isArray(state.universe?.world?.research_briefs)
+      ? state.universe.world.research_briefs
+      : [];
+    const findings = Array.isArray(brief.findings) ? brief.findings : [];
+    placeEyebrowEl.textContent = "Deep Research · Grounded Brief";
+    placeTitleEl.textContent = brief.question || "Sanctuary Investigation";
+    placeStoryEl.textContent =
+      brief.summary ||
+      "Grounded synthesis gathered through sandboxed Eyes & Tongue research organs.";
+
+    addPlaceMetaChip(brief.model_used || "deterministic", "is-gold");
+    if (brief.confidence != null) {
+      const confRaw = Number(brief.confidence);
+      const confPct = Math.round(confRaw <= 1 ? confRaw * 100 : confRaw);
+      addPlaceMetaChip(`Confidence · ${confPct}%`);
+    }
+    addPlaceMetaChip(`${findings.length} ${findings.length === 1 ? "Finding" : "Findings"}`);
+    if (archived.length > 0) {
+      addPlaceMetaChip(`${archived.length} Archived`);
+    }
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+    if (!findings.length) {
+      const empty = document.createElement("p");
+      empty.className = "horizon-whisper";
+      empty.textContent = "No direct file citations matched this question yet.";
+      listWrap.appendChild(empty);
+    } else {
+      findings.slice(0, 6).forEach((f) => {
+        const card = document.createElement("div");
+        card.className = "research-finding-item";
+        const citeText = typeof f === "string"
+          ? ""
+          : (f.citation || (f.path ? `${f.path}${f.line ? `:${f.line}` : ""}` : ""));
+        if (citeText) {
+          const cite = document.createElement("span");
+          cite.className = "research-cite";
+          cite.textContent = citeText;
+          card.appendChild(cite);
+        }
+        const body = document.createElement("div");
+        body.textContent = typeof f === "string"
+          ? f
+          : (f.detail || f.finding || f.summary || f.excerpt || f.claim || JSON.stringify(f));
+        card.appendChild(body);
+        listWrap.appendChild(card);
+      });
+    }
+    const gaps = Array.isArray(brief.gaps) ? brief.gaps : [];
+    if (gaps.length) {
+      const gapNote = document.createElement("p");
+      gapNote.className = "horizon-whisper";
+      gapNote.textContent = `Open notes: ${gaps.slice(0, 2).join(" · ")}`;
+      listWrap.appendChild(gapNote);
+    }
+    placeChildrenEl.appendChild(listWrap);
+
+    if (archived.length > 1) {
+      const idx = archived.findIndex((b) => b.question === brief.question && b.summary === brief.summary);
+      const prevIdx = idx > 0 ? idx - 1 : archived.length - 1;
+      addPlaceActionBtn("Previous Brief", "ghost-btn small-ghost", () => {
+        openPlaceInspector({ type: "research", brief: archived[prevIdx] });
+      });
+    }
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  }
+
+  if (hit.type === "zone" && Array.isArray(state.universe?.world?.research_briefs) && state.universe.world.research_briefs.length) {
+    const briefs = state.universe.world.research_briefs;
+    addPlaceActionBtn(`Research Briefs (${briefs.length})`, "ghost-btn small-ghost", () => {
+      openPlaceInspector({ type: "research", brief: briefs[briefs.length - 1] });
+    });
   }
 
   placePopoverEl.classList.remove("hidden");
+  syncInspectorOpenClass();
   positionPopoverInViewport(placePopoverEl, competitionBannerEl);
 }
 
@@ -2971,7 +3057,7 @@ async function selectBeing(beingId, { speak = false, minZoom = 2.4 } = {}) {
   state.selectedBeingId = beingId;
   state.selectedBeingWorld = null;
   tooltipEl.classList.add("hidden");
-  placePopoverEl?.classList.add("hidden");
+  closePlacePopover();
   sanctuaryHudEl?.classList.add("drawer-open");
   playHarmonicChime("select");
 
@@ -3052,6 +3138,12 @@ async function refreshUniverse() {
     renderCompetitionBanner(data.world);
     renderTapestry();
 
+    const briefs = data.world?.research_briefs;
+    if (Array.isArray(briefs) && briefs.length && !sparkFeedbackEl.textContent) {
+      const latest = briefs[briefs.length - 1];
+      sparkFeedbackEl.textContent = `${briefs.length} research ${briefs.length === 1 ? "brief" : "briefs"} ready — latest (${latest.model_used || "grounded"}): ${latest.question || latest.summary || ""}`;
+    }
+
     if (state.selectedBeingId) {
       renderBeingDrawer();
       fetchBeingWorld(state.selectedBeingId);
@@ -3095,7 +3187,7 @@ window.addEventListener("keydown", (ev) => {
     voicePopoverEl.classList.add("hidden");
     vitalityPopoverEl.classList.add("hidden");
     playgroundPopoverEl.classList.add("hidden");
-    placePopoverEl.classList.add("hidden");
+    closePlacePopover();
     tapestryBackdropEl.classList.add("hidden");
     voicePillBtn.setAttribute("aria-expanded", "false");
     vitalityPillBtn.setAttribute("aria-expanded", "false");
@@ -3118,7 +3210,7 @@ voicePillBtn.addEventListener("click", () => {
     vitalityPopoverEl.classList.add("hidden");
     vitalityPillBtn.setAttribute("aria-expanded", "false");
     playgroundPopoverEl.classList.add("hidden");
-    placePopoverEl.classList.add("hidden");
+    closePlacePopover();
     competitionBannerEl.setAttribute("aria-expanded", "false");
     populateVoices();
     positionPopoverInViewport(voicePopoverEl, voicePillBtn);
@@ -3174,7 +3266,7 @@ vitalityPillBtn.addEventListener("click", () => {
     voicePopoverEl.classList.add("hidden");
     voicePillBtn.setAttribute("aria-expanded", "false");
     playgroundPopoverEl.classList.add("hidden");
-    placePopoverEl.classList.add("hidden");
+    closePlacePopover();
     competitionBannerEl.setAttribute("aria-expanded", "false");
     positionPopoverInViewport(vitalityPopoverEl, vitalityPillBtn);
   }
@@ -3198,7 +3290,7 @@ podiumCloseupBtn.addEventListener("click", () => {
 podiumOverviewBtn.addEventListener("click", resetOverview);
 
 placeCloseBtn.addEventListener("click", () => {
-  placePopoverEl.classList.add("hidden");
+  closePlacePopover();
   state.activePlace = null;
 });
 
@@ -3289,20 +3381,48 @@ evolveTraitsBtn.addEventListener("click", async () => {
   }
 });
 
+if (sparkKindEl) {
+  sparkKindEl.addEventListener("change", () => {
+    const k = sparkKindEl.value;
+    sparkInputEl.placeholder =
+      k === "research"
+        ? "Ask a question about the codebase or cosmos…"
+        : k === "train"
+          ? "Optional training focus (or click Send a Spark)…"
+          : "Whisper a thought into a habitat…";
+  });
+}
+
 sparkForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const rawMessage = sparkInputEl.value.trim();
   const zone = sparkZoneEl.value || "hub";
   const kind = sparkKindEl?.value || "curiosity";
-  const message = rawMessage || (kind === "train" ? `Agentic training problem in ${prettifyZone(zone)}` : "");
+  const message =
+    rawMessage ||
+    (kind === "train"
+      ? `Agentic training problem in ${prettifyZone(zone)}`
+      : kind === "research"
+        ? "Summarize the repository architecture and safety mechanisms"
+        : "");
   if (!message) {
     sparkFeedbackEl.textContent = "Whisper a few words first to send a spark.";
     return;
   }
   sparkFeedbackEl.textContent = kind === "train"
     ? `Sending agentic training challenge into ${prettifyZone(zone)}…`
-    : "Sending your spark across the 3D sanctuary…";
-  triggerRipple(zone, kind === "incident" ? "#fb8a70" : kind === "train" ? "#60d9f6" : "#f6c46d", 1.35);
+    : kind === "research"
+      ? "Researching repository evidence with Eyes & Tongue organs…"
+      : "Sending your spark across the 3D sanctuary…";
+  const rippleColor =
+    kind === "incident"
+      ? "#fb8a70"
+      : kind === "train"
+        ? "#60d9f6"
+        : kind === "research"
+          ? "#a78bfa"
+          : "#f6c46d";
+  triggerRipple(zone, rippleColor, 1.35);
   triggerFilament("hub", zone, "#ffdfa3");
   playHarmonicChime("spark");
 
@@ -3317,8 +3437,15 @@ sparkForm.addEventListener("submit", async (ev) => {
       throw new Error(result.error || "Pulse paused");
     }
     sparkInputEl.value = "";
-    sparkFeedbackEl.textContent =
-      result.acknowledgment || result.story || `Your spark now glows inside ${prettifyZone(zone)}.`;
+    const brief = result.research_brief;
+    if (kind === "research" && brief) {
+      sparkFeedbackEl.textContent =
+        `Research brief (${brief.model_used || "grounded"}): ${brief.summary || result.acknowledgment || "Completed."}`;
+      openPlaceInspector({ type: "research", brief });
+    } else {
+      sparkFeedbackEl.textContent =
+        result.acknowledgment || result.story || `Your spark now glows inside ${prettifyZone(zone)}.`;
+    }
     if (state.speechEnabled && (result.spoken_reply || result.spoken)) {
       speakText(result.spoken_reply || result.spoken);
     }
