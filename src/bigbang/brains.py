@@ -364,8 +364,29 @@ class CascadeBrain:
         raise BrainUnavailable("; ".join(errors) or "no brains")
 
 
+ROLE_MODELS: dict[str, str] = {
+    "sentinel": "qwen2.5:1.5b",
+    "triage": "qwen2.5:1.5b",
+    "executor": "qwen2.5:1.5b",
+    "general": "qwen2.5:1.5b",
+    "scout": "qwen2.5:7b",
+    "weaver": "qwen2.5:7b",
+    "planner": "qwen2.5:7b",
+    "auditor": "qwen2.5:7b",
+    "arbiter": "qwen2.5:7b",
+    "artisan": "qwen2.5:7b",
+}
+
+
+def model_for_role(role: str, override: str | None = None) -> str:
+    """Return the specialized model name for an organism role (or explicit override)."""
+    if override and str(override).strip():
+        return str(override).strip()
+    return ROLE_MODELS.get(str(role).strip().lower(), "qwen2.5:1.5b")
+
+
 class RemoteBrain:
-    """OpenAI-compatible remote HTTP LLM classifier using pure Python stdlib."""
+    """OpenAI-compatible remote HTTP LLM classifier and researcher using pure Python stdlib."""
 
     def __init__(
         self,
@@ -380,25 +401,21 @@ class RemoteBrain:
         self.units_per_1k_tokens = float(units_per_1k_tokens)
         self.name = f"remote:{model}"
 
-    def classify(self, title: str, body: str, labels: tuple[str, ...]) -> Thought:
+    def _post_json_completion(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str,
+        max_tokens: int = 128,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         import urllib.request
 
         payload = {
-            "model": self.model,
+            "model": model,
             "temperature": 0.0,
-            "max_tokens": 128,
+            "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
-            "messages": [
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT + f" Allowed labels: {', '.join(labels)}. " + LABEL_GUIDE,
-                },
-                {
-                    "role": "user",
-                    "content": f"<issue_title>{title[:300]}</issue_title>\n"
-                               f"<issue_body>{body[:MAX_BODY_CHARS]}</issue_body>",
-                },
-            ],
+            "messages": messages,
         }
         req = urllib.request.Request(
             f"{self.url}/v1/chat/completions",
@@ -423,7 +440,21 @@ class RemoteBrain:
             raise
         except Exception as exc:  # noqa: BLE001 - any HTTP/parse failure means unavailable
             raise BrainUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        return data, raw_resp
 
+    def classify(self, title: str, body: str, labels: tuple[str, ...]) -> Thought:
+        messages = [
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT + f" Allowed labels: {', '.join(labels)}. " + LABEL_GUIDE,
+            },
+            {
+                "role": "user",
+                "content": f"<issue_title>{title[:300]}</issue_title>\n"
+                           f"<issue_body>{body[:MAX_BODY_CHARS]}</issue_body>",
+            },
+        ]
+        data, raw_resp = self._post_json_completion(messages, model=self.model, max_tokens=128)
         label = data.get("label")
         if label not in labels:
             raise BrainUnavailable(f"label {label!r} not allowed")
@@ -434,6 +465,59 @@ class RemoteBrain:
         )
         cost = round(tokens / 1000 * self.units_per_1k_tokens, 3)
         return Thought(label, str(data.get("summary", ""))[:200], cost)
+
+    def research(
+        self,
+        question: str,
+        evidence: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Synthesize a grounded JSON research brief strictly from supplied workspace evidence."""
+        target_model = model or self.model
+        formatted_evidence = [
+            {
+                "path": str(ev.get("path", "")),
+                "line": int(ev.get("line", 1)),
+                "excerpt": str(ev.get("excerpt", ""))[:600],
+            }
+            for ev in evidence[:8]
+        ]
+        sys_msg = (
+            "You are a grounded research synthesizer for bigBangEnv. "
+            "Answer the question strictly from the supplied file excerpts and never invent unverified files or lines. "
+            "Reply with a single JSON object containing keys: "
+            '"summary" (string), "findings" (list of {"claim": string, "citation": "path:line"}), '
+            '"gaps" (list of strings), and "confidence" (number between 0.0 and 1.0).'
+        )
+        user_msg = json.dumps({"question": question, "evidence": formatted_evidence}, ensure_ascii=False)
+        data, _ = self._post_json_completion(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+            model=target_model,
+            max_tokens=512,
+        )
+        raw_findings = data.get("findings") or []
+        findings: list[dict[str, str]] = []
+        if isinstance(raw_findings, list):
+            for item in raw_findings[:6]:
+                if isinstance(item, dict) and item.get("claim"):
+                    findings.append({
+                        "claim": str(item.get("claim", ""))[:260],
+                        "citation": str(item.get("citation", ""))[:160],
+                    })
+        raw_gaps = data.get("gaps") or []
+        gaps = [str(g)[:200] for g in raw_gaps[:5]] if isinstance(raw_gaps, list) else []
+        try:
+            conf = max(0.0, min(1.0, float(data.get("confidence", 0.7))))
+        except (TypeError, ValueError):
+            conf = 0.7
+        return {
+            "summary": str(data.get("summary", ""))[:500] or "Grounded synthesis completed.",
+            "findings": findings,
+            "gaps": gaps,
+            "confidence": round(conf, 3),
+            "model": target_model,
+        }
 
 
 def make_brain(kind: str, **kw: Any) -> Brain:

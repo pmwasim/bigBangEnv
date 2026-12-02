@@ -509,6 +509,10 @@ body {
   -webkit-backdrop-filter: blur(26px);
 }
 
+.place-popover {
+  max-height: calc(100dvh - 150px);
+}
+
 .podium-actions-row,
 .place-actions-row {
   display: flex;
@@ -552,6 +556,34 @@ body {
 .place-chip-btn:hover {
   background: rgba(96, 217, 246, 0.18);
   border-color: rgba(246, 196, 109, 0.45);
+}
+
+.research-findings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.research-finding-item {
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(96, 217, 246, 0.18);
+  font-size: 0.78rem;
+  line-height: 1.42;
+  color: var(--text-secondary);
+}
+
+.research-cite {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--cyan-breath);
+  background: rgba(96, 217, 246, 0.12);
 }
 
 .podium-list,
@@ -934,7 +966,6 @@ body {
   width: 100%;
   margin-top: auto;
   pointer-events: none;
-  transition: padding-right 0.35s var(--ease-organic);
 }
 
 .whisper-card {
@@ -946,7 +977,8 @@ body {
 }
 
 @media (min-width: 981px) {
-  .sanctuary-hud.drawer-open .whisper-dock {
+  .sanctuary-hud.drawer-open .whisper-dock,
+  .sanctuary-hud.inspector-open .whisper-dock {
     padding-right: 430px;
   }
 }

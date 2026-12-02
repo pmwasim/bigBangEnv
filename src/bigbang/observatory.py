@@ -29,6 +29,7 @@ from .kernel import Kernel
 from .lifecycle import LifecycleCell, LifecycleState, crossover_characters
 from .organ import Organ
 from .organs_tools import ToolOrganRegistry
+from .research import run_research
 from .runtime import StateDir
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
@@ -992,6 +993,7 @@ class ObservatoryBackend:
         self._machine_cache_ts = 0.0
         self._machine_cache: dict[str, Any] | None = None
         self._evolution_insights: list[dict[str, Any]] = []
+        self._research_briefs: list[dict[str, Any]] = []
         self._stop_event = threading.Event()
         self._sim_thread: threading.Thread | None = None
         self._incus_poller_thread: threading.Thread | None = None
@@ -1436,6 +1438,7 @@ class ObservatoryBackend:
 
         with self._cache_lock:
             evo_recent = list(self._evolution_insights[-8:])
+            briefs_recent = list(self._research_briefs[-8:])
             cache_age_s = (
                 round(max(0.0, time.monotonic() - self._incus_cache_ts), 2)
                 if self._incus_has_polled and self._incus_cache_ts > 0.0
@@ -1465,6 +1468,7 @@ class ObservatoryBackend:
                 "max_population": int(summary.get("max_population", 14)),
                 "offspring": list(summary.get("offspring", [])),
                 "lineage_events": list(summary.get("lineage_events", [])),
+                "research_briefs": briefs_recent,
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1914,7 +1918,7 @@ class ObservatoryBackend:
         cleaned_kind = kind.strip().lower()
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
-            "move", "door", "evolve", "train", "breed",
+            "move", "door", "evolve", "train", "breed", "research",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2225,6 +2229,66 @@ class ObservatoryBackend:
                 "entities": spawned_entities,
                 "acknowledgment": ack,
                 "spoken_reply": ack,
+                "world_tick": tick,
+            }
+
+        if cleaned_kind == "research":
+            question = cleaned_spark or "How do Body organs, AgentCell, and SharedWorld coordinate?"
+            role = "scout"
+            tick = 0
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    tick = self._demo_world.tick
+                    bid = body_id or next(
+                        (k for k, v in self._demo_beings.items() if v.role in ("scout", "weaver", "planner", "auditor")),
+                        None,
+                    )
+                    if bid and bid in self._demo_beings:
+                        role = self._demo_beings[bid].role
+            elif self.world_url:
+                try:
+                    summary = WorldClient(self.world_url, timeout=2.0).summary()
+                    tick = int(summary.get("tick", 0))
+                    if body_id and body_id in summary.get("bodies", {}):
+                        role = str(summary["bodies"][body_id].get("role", "scout"))
+                except Exception:
+                    pass
+            else:
+                with self.lock:
+                    w = SharedWorld(state_path=self.world_state_path)
+                    tick = w.tick
+                    if body_id and body_id in w.bodies:
+                        role = str(w.bodies[body_id].get("role", "scout"))
+
+            candidate_root = Path(__file__).resolve().parents[2]
+            root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
+            brief = run_research(question, root_dir=root_dir, role=role)
+            stored_brief = {
+                "id": f"res-{tick}-{len(self._research_briefs) + 1}",
+                "tick": tick,
+                "zone": zone,
+                **brief,
+            }
+            with self._cache_lock:
+                self._research_briefs.append(stored_brief)
+                if len(self._research_briefs) > 12:
+                    del self._research_briefs[:-12]
+                self._evolution_insights.append({
+                    "id": stored_brief["id"],
+                    "tick": tick,
+                    "who": f"{role.capitalize()} Researcher ({brief['target_model']})",
+                    "where": zone_label(zone),
+                    "sentence": brief["summary"],
+                    "tone": "curious",
+                })
+                if len(self._evolution_insights) > 12:
+                    del self._evolution_insights[:-12]
+            return {
+                "ok": True,
+                "kind": "research",
+                "research_brief": stored_brief,
+                "acknowledgment": brief["summary"],
+                "spoken_reply": brief["summary"],
                 "world_tick": tick,
             }
 
