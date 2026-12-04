@@ -87,12 +87,29 @@ def run_research(
     model_override: str | None = None,
     max_files: int = 120,
     max_excerpts: int = 4,
+    memory: Any = None,
 ) -> dict[str, Any]:
     """Investigate root_dir via sandboxed read-only eyes tools and synthesize a cited brief."""
     cleaned_q = str(question).strip() or "How do organisms and SharedWorld work?"
     root_str = str(Path(root_dir).resolve())
     selected_model = model_for_role(role, override=model_override)
     tools = ToolOrganRegistry.from_anatomy_dict(None, role=role)
+
+    recalled: list[dict[str, Any]] = []
+    if memory is not None:
+        try:
+            recalled = [
+                {
+                    "id": m.get("id"),
+                    "kind": m.get("kind"),
+                    "title": m.get("title"),
+                    "summary": m.get("summary"),
+                    "outcome": m.get("outcome"),
+                }
+                for m in memory.search(cleaned_q, limit=4)
+            ]
+        except Exception:
+            recalled = []
 
     # 1. Sandboxed workspace survey
     listed = tools.run_tool("eyes", "list_workspace_files", root_dir=root_str, limit=max_files)
@@ -174,7 +191,7 @@ def run_research(
         model_used=model_used,
     )
 
-    return {
+    result = {
         "question": brief["question"],
         "role": role,
         "target_model": selected_model,
@@ -186,12 +203,26 @@ def run_research(
         "confidence": brief["confidence"],
         "citations": [f["citation"] for f in brief["findings"] if f.get("citation")],
         "evidence_count": len(evidence),
+        "recalled_memories": recalled,
         "organs": {
             "eyes": tools.states["eyes"].to_dict(),
             "tongue": tools.states["tongue"].to_dict(),
         },
         "anatomy": tools.to_anatomy_dict(),
     }
+    if memory is not None:
+        try:
+            memory.record(
+                "research",
+                cleaned_q,
+                brief["summary"],
+                outcome=synthesis_mode,
+                tags=[role, selected_model],
+                payload=result,
+            )
+        except Exception:
+            pass
+    return result
 
 
 __all__ = ["run_research"]

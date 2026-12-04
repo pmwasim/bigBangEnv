@@ -29,6 +29,7 @@ from .coding import run_plan_and_code
 from .evolution import crossover_genomes, evolve_generation
 from .kernel import Kernel
 from .lifecycle import LifecycleCell, LifecycleState, crossover_characters
+from .long_term_memory import LongTermMemory
 from .organ import Organ
 from .operations import ALLOWED_ACTION_KINDS, OperationsQueue, OpsProposal, ops_health_check
 from .organs_tools import ToolOrganRegistry
@@ -970,6 +971,7 @@ class ObservatoryBackend:
         demo: bool = False,
         sim_interval: float = 2.5,
         incus_interval: float = 4.0,
+        memory_db_path: str | Path | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self._cache_lock = threading.Lock()
@@ -1003,12 +1005,34 @@ class ObservatoryBackend:
         self._code_reports: list[dict[str, Any]] = []
         self.ops_queue = OperationsQueue()
         self._last_ops_diagnostic: dict[str, Any] | None = None
+        mem_path = memory_db_path or os.environ.get("BIGBANG_MEMORY_DB") or ":memory:"
+        self.memory = LongTermMemory(mem_path)
+        self._hydrate_from_memory()
         self._stop_event = threading.Event()
         self._sim_thread: threading.Thread | None = None
         self._incus_poller_thread: threading.Thread | None = None
 
         if self.source_mode == "demo":
             self._init_demo_cosmos()
+
+    def _hydrate_from_memory(self) -> None:
+        """Restore recent research briefs, plans, code reports, and postmortems from SQLite."""
+        for ep in self.memory.recent("research", limit=8):
+            p = ep.get("payload") or {}
+            if isinstance(p, dict) and p:
+                self._research_briefs.append(p)
+        for ep in self.memory.recent("plan", limit=8):
+            p = ep.get("payload") or {}
+            if isinstance(p, dict) and p:
+                self._plan_briefs.append(p)
+        for ep in self.memory.recent("code", limit=8):
+            p = ep.get("payload") or {}
+            if isinstance(p, dict) and p:
+                self._code_reports.append(p)
+        for ep in self.memory.recent("postmortem", limit=8):
+            p = ep.get("payload") or {}
+            if isinstance(p, dict) and p:
+                self.ops_queue.postmortems.append(p)
 
     def _init_demo_cosmos(self) -> None:
         world = SharedWorld()
@@ -1485,6 +1509,7 @@ class ObservatoryBackend:
                 "ops_queue": self.ops_queue.summary(),
                 "postmortems": list(self.ops_queue.postmortems[-10:]),
                 "ops_diagnostic": self._last_ops_diagnostic,
+                "memory_stats": self.memory.stats(),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1938,7 +1963,7 @@ class ObservatoryBackend:
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
-            "ops_diagnose", "ops_propose", "ops_approve", "ops_reject",
+            "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2282,7 +2307,7 @@ class ObservatoryBackend:
 
             candidate_root = Path(__file__).resolve().parents[2]
             root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
-            brief = run_research(question, root_dir=root_dir, role=role)
+            brief = run_research(question, root_dir=root_dir, role=role, memory=self.memory)
             stored_brief = {
                 "id": f"res-{tick}-{len(self._research_briefs) + 1}",
                 "tick": tick,
@@ -2335,7 +2360,7 @@ class ObservatoryBackend:
             root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
 
             if cleaned_kind == "plan":
-                plan = create_plan(goal, root_dir=root_dir, role="planner")
+                plan = create_plan(goal, root_dir=root_dir, role="planner", memory=self.memory)
                 stored_plan = {
                     "id": f"plan-{tick}-{len(self._plan_briefs) + 1}",
                     "tick": tick,
@@ -2410,6 +2435,15 @@ class ObservatoryBackend:
                 })
                 if len(self._evolution_insights) > 12:
                     del self._evolution_insights[:-12]
+            self.memory.record(
+                "code",
+                goal,
+                ack,
+                zone=zone,
+                outcome="passed" if code_res["verification"]["passed"] else ("rolled_back" if code_res["rolled_back"] else "failed"),
+                tags=[str(code_res.get("coder_model", "coder"))],
+                payload=stored_code,
+            )
             return {
                 "ok": True,
                 "kind": "code",
@@ -2531,6 +2565,27 @@ class ObservatoryBackend:
                 executor=_execute_safe_op,
                 owner_trust=Trust.OWNER,
             )
+            if res.get("postmortem"):
+                pm = res["postmortem"]
+                self.memory.record(
+                    "postmortem",
+                    f"Postmortem {pm.get('op_id', target_op_id)}",
+                    str(pm.get("cause", "post-check failed")),
+                    zone=zone,
+                    outcome="rolled_back" if pm.get("rollback_ok") else "failed",
+                    tags=["ops", str(res.get("proposal", {}).get("action_kind", ""))],
+                    payload=pm,
+                )
+            else:
+                self.memory.record(
+                    "ops",
+                    f"Executed {res['proposal']['action_kind']} ({target_op_id})",
+                    f"Approved and verified on {res['proposal']['target']}",
+                    zone=zone,
+                    outcome=str(res.get("status", "executed")),
+                    tags=["ops"],
+                    payload=res,
+                )
             with self._cache_lock:
                 self._evolution_insights.append({
                     "id": f"ops-{tick}-{target_op_id}",
@@ -2556,6 +2611,25 @@ class ObservatoryBackend:
                 "acknowledgment": ack,
                 "spoken_reply": ack,
                 "world_tick": tick,
+            }
+
+        if cleaned_kind == "memory_search":
+            query = cleaned_spark or "postmortem"
+            hits = self.memory.search(query, limit=6)
+            mstats = self.memory.stats()
+            ack = (
+                f"Recalled {len(hits)} long-term memory episode(s) for \"{query[:80]}\" "
+                f"(total stored: {mstats['total_count']})."
+            )
+            return {
+                "ok": True,
+                "kind": "memory_search",
+                "query": query,
+                "memory_hits": hits,
+                "memory_stats": mstats,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": 0,
             }
 
         if cleaned_kind == "competition":

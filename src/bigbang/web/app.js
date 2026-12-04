@@ -3192,6 +3192,38 @@ function openPlaceInspector(hit) {
       sparkForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "memory") {
+    const mstats = hit.stats || state.universe?.world?.memory_stats || {};
+    const hits = Array.isArray(hit.hits) ? hit.hits : [];
+    placeEyebrowEl.textContent = "Long-Term Episodic Memory · SQLite FTS5";
+    placeTitleEl.textContent = `Recall: "${hit.query || "Episodes"}"`;
+    placeStoryEl.textContent =
+      `Persistent knowledge across restarts (${mstats.total_count ?? hits.length} stored episode(s)).`;
+    addPlaceMetaChip(`${hits.length} Recalled`, "is-emerald");
+    if (mstats.total_count != null) addPlaceMetaChip(`${mstats.total_count} Total Stored`, "is-gold");
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+    if (!hits.length) {
+      appendInspectorListItem(
+        listWrap,
+        "No Matching Episodes",
+        "Run Deep Research, Plan Task, Sandbox Code, or Ops actions to build persistent sanctuary memory.",
+        "is-gold"
+      );
+    } else {
+      hits.forEach((ep) => {
+        const tone = ep.outcome === "rolled_back" || ep.outcome === "failed" ? "is-coral" : "is-emerald";
+        appendInspectorListItem(
+          listWrap,
+          `${String(ep.kind || "episode").toUpperCase()} · ${ep.title || "Untitled"}`,
+          ep.summary || "Stored episode.",
+          tone
+        );
+      });
+    }
+    placeChildrenEl.appendChild(listWrap);
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
   }
 
   if (hit.type === "zone") {
@@ -3738,6 +3770,12 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Queueing operation proposal for Owner approval…",
     ripple: "#f6c46d",
   },
+  memory_search: {
+    placeholder: "Search past research, plans, code runs & postmortems…",
+    defaultText: () => "postmortem",
+    progress: () => "Searching persistent SQLite FTS5 long-term memory…",
+    ripple: "#a78bfa",
+  },
 };
 
 if (sparkKindEl) {
@@ -3805,6 +3843,14 @@ sparkForm.addEventListener("submit", async (ev) => {
       await refreshUniverse();
       openPlaceInspector({ type: "ops", diagnostic: state.latestOpsDiagnostic });
       return;
+    } else if (kind === "memory_search") {
+      sparkFeedbackEl.textContent = result.acknowledgment || "Memory recall completed.";
+      openPlaceInspector({
+        type: "memory",
+        query: result.query || message,
+        hits: result.memory_hits || [],
+        stats: result.memory_stats || {},
+      });
     } else {
       sparkFeedbackEl.textContent =
         result.acknowledgment || result.story || `Your spark now glows inside ${prettifyZone(zone)}.`;

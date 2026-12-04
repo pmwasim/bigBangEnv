@@ -160,6 +160,22 @@ def cmd_ops(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_memory(args: argparse.Namespace) -> int:
+    from .long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(args.db)
+    try:
+        if args.action == "stats":
+            _print(mem.stats())
+        elif args.action == "recent":
+            _print({"episodes": mem.recent(kind=args.kind, limit=args.limit), "stats": mem.stats()})
+        else:
+            _print({"query": args.query, "hits": mem.search(args.query, kind=args.kind, limit=args.limit), "stats": mem.stats()})
+    finally:
+        mem.close()
+    return 0
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     from .research import run_research
 
@@ -228,6 +244,22 @@ def cmd_ops(args: argparse.Namespace) -> int:
         return 0 if res.get("ok") else 1
     res = q.reject(args.op_id, reason=args.reason)
     _print(res)
+    return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    from .long_term_memory import LongTermMemory
+
+    mem = LongTermMemory(args.db)
+    try:
+        if args.action == "stats":
+            _print(mem.stats())
+        elif args.action == "recent":
+            _print({"episodes": mem.recent(kind=args.kind, limit=args.limit), "stats": mem.stats()})
+        else:
+            _print({"query": args.query, "hits": mem.search(args.query, kind=args.kind, limit=args.limit), "stats": mem.stats()})
+    finally:
+        mem.close()
     return 0
 
 
@@ -444,6 +476,14 @@ def build_parser() -> argparse.ArgumentParser:
     op_cmd.add_argument("--op-id", help="operation ID for approve/reject")
     op_cmd.add_argument("--reason", default="", help="rejection reason")
     op_cmd.set_defaults(func=cmd_ops)
+
+    mem_cmd = sub.add_parser("memory", help="search or inspect persistent long-term episodic memory")
+    mem_cmd.add_argument("action", choices=["search", "recent", "stats"])
+    mem_cmd.add_argument("--db", default="./observatory_memory.db", help="SQLite long-term memory database path")
+    mem_cmd.add_argument("--query", default="", help="search query for memory search")
+    mem_cmd.add_argument("--kind", default=None, help="optional filter: research|plan|code|ops|postmortem")
+    mem_cmd.add_argument("--limit", type=int, default=6)
+    mem_cmd.set_defaults(func=cmd_memory)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")
