@@ -62,6 +62,7 @@ def create_plan(
     role: str = "planner",
     brain: RemoteBrain | None = None,
     model_override: str | None = None,
+    memory: Any = None,
 ) -> dict[str, Any]:
     """Build a bounded, verifiable plan grounded in sandboxed eyes research."""
     cleaned_goal = str(goal).strip() or "Add a modular helper with verification"
@@ -74,6 +75,7 @@ def create_plan(
         role=role,
         brain=brain,
         model_override=model_override,
+        memory=memory,
     )
     evidence = [
         {
@@ -105,7 +107,13 @@ def create_plan(
     if plan_data is None:
         plan_data = _deterministic_plan(cleaned_goal, research_brief, selected_model)
 
-    return {
+    recalled = list(research_brief.get("recalled_memories", []))
+    memory_warnings = [
+        f"{m.get('kind', 'episode')}: {m.get('title', '')} ({m.get('outcome', 'note')})"
+        for m in recalled
+        if m.get("kind") == "postmortem" or m.get("outcome") in ("rolled_back", "failed")
+    ]
+    out = {
         "goal": cleaned_goal,
         "role": role,
         "target_model": selected_model,
@@ -116,8 +124,23 @@ def create_plan(
         "risk": plan_data["risk"],
         "confidence": plan_data["confidence"],
         "research": research_brief,
+        "recalled_memories": recalled,
+        "memory_warnings": memory_warnings,
         "organs": research_brief.get("organs", {}),
     }
+    if memory is not None:
+        try:
+            memory.record(
+                "plan",
+                cleaned_goal,
+                plan_data["summary"],
+                outcome=synthesis_mode,
+                tags=[role, selected_model],
+                payload=out,
+            )
+        except Exception:
+            pass
+    return out
 
 
 __all__ = ["create_plan"]
