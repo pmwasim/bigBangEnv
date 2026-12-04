@@ -106,16 +106,29 @@
         </span>
       </div>
 
-      <button
-        id="competition-banner"
-        class="glass-pill competition-banner"
-        type="button"
-        aria-expanded="false"
-        aria-controls="playground-popover"
-      >
-        <span class="pill-orb amber-orb" aria-hidden="true"></span>
-        <span id="competition-text">Starlight Arena · Trial Podium</span>
-      </button>
+      <div class="mid-hud-pills">
+        <button
+          id="ops-inbox-btn"
+          class="glass-pill ops-inbox-pill"
+          type="button"
+          aria-expanded="false"
+          aria-controls="place-popover"
+        >
+          <span id="ops-inbox-orb" class="pill-orb emerald-orb" aria-hidden="true"></span>
+          <span id="ops-inbox-text">Ops Queue</span>
+        </button>
+
+        <button
+          id="competition-banner"
+          class="glass-pill competition-banner"
+          type="button"
+          aria-expanded="false"
+          aria-controls="playground-popover"
+        >
+          <span class="pill-orb amber-orb" aria-hidden="true"></span>
+          <span id="competition-text">Starlight Arena · Trial Podium</span>
+        </button>
+      </div>
     </div>
 
     <!-- Viewport-Clamped Playground Podium & Rewards/Corrections Popover -->
@@ -266,6 +279,8 @@
             <option value="research">Deep Research</option>
             <option value="plan">Plan Task</option>
             <option value="code">Code &amp; Verify (Sandbox)</option>
+            <option value="ops_diagnose">Ops Health Check</option>
+            <option value="ops_propose">Propose Operation</option>
           </select>
           <label class="sr-only" for="spark-input">Whisper a thought or curiosity</label>
           <input

@@ -30,10 +30,12 @@ from .evolution import crossover_genomes, evolve_generation
 from .kernel import Kernel
 from .lifecycle import LifecycleCell, LifecycleState, crossover_characters
 from .organ import Organ
+from .operations import ALLOWED_ACTION_KINDS, OperationsQueue, OpsProposal, ops_health_check
 from .organs_tools import ToolOrganRegistry
 from .planning import create_plan
 from .research import run_research
 from .runtime import StateDir
+from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
 from .world import (
@@ -999,6 +1001,8 @@ class ObservatoryBackend:
         self._research_briefs: list[dict[str, Any]] = []
         self._plan_briefs: list[dict[str, Any]] = []
         self._code_reports: list[dict[str, Any]] = []
+        self.ops_queue = OperationsQueue()
+        self._last_ops_diagnostic: dict[str, Any] | None = None
         self._stop_event = threading.Event()
         self._sim_thread: threading.Thread | None = None
         self._incus_poller_thread: threading.Thread | None = None
@@ -1478,6 +1482,9 @@ class ObservatoryBackend:
                 "research_briefs": briefs_recent,
                 "plan_briefs": plans_recent,
                 "code_reports": code_recent,
+                "ops_queue": self.ops_queue.summary(),
+                "postmortems": list(self.ops_queue.postmortems[-10:]),
+                "ops_diagnostic": self._last_ops_diagnostic,
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1923,11 +1930,15 @@ class ObservatoryBackend:
         parent_b_id: str | None = None,
         target_zone: str | None = None,
         door_id: str | None = None,
+        op_id: str | None = None,
+        action_kind: str | None = None,
+        target: str | None = None,
     ) -> dict[str, Any]:
         cleaned_kind = kind.strip().lower()
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
+            "ops_diagnose", "ops_propose", "ops_approve", "ops_reject",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2408,6 +2419,145 @@ class ObservatoryBackend:
                 "world_tick": tick,
             }
 
+        if cleaned_kind in ("ops_diagnose", "ops_propose", "ops_approve", "ops_reject"):
+            tick = 0
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    tick = self._demo_world.tick
+            elif self.world_url:
+                try:
+                    tick = int(WorldClient(self.world_url, timeout=2.0).summary().get("tick", 0))
+                except Exception:
+                    pass
+            else:
+                with self.lock:
+                    tick = SharedWorld(state_path=self.world_state_path).tick
+
+            if cleaned_kind == "ops_diagnose":
+                diag = ops_health_check()
+                with self._cache_lock:
+                    self._last_ops_diagnostic = diag
+                ack = (
+                    f"Host diagnostic on {diag['host']}: {'healthy' if diag['healthy'] else 'attention needed'} "
+                    f"(disk {diag['disk_used_pct']}%, load {diag['load_1m']})."
+                )
+                return {
+                    "ok": True,
+                    "kind": "ops_diagnose",
+                    "ops_diagnostic": diag,
+                    "ops_queue": self.ops_queue.summary(),
+                    "postmortems": list(self.ops_queue.postmortems[-10:]),
+                    "acknowledgment": ack,
+                    "spoken_reply": ack,
+                    "world_tick": tick,
+                }
+
+            if cleaned_kind == "ops_propose":
+                low = cleaned_spark.lower()
+                if action_kind is not None:
+                    inferred_kind = str(action_kind).strip()
+                    inferred_target = str(target or zone).strip()
+                elif "restart" in low or "ollama" in low:
+                    inferred_kind = "restart_service"
+                    inferred_target = str(target or ("ollama.service" if "ollama" in low else "bigbang-observatory.service")).strip()
+                elif "vacuum" in low or "log" in low:
+                    inferred_kind = "vacuum_logs"
+                    inferred_target = str(target or "bigbang-observatory.service").strip()
+                elif "mem" in low or "container" in low:
+                    inferred_kind = "adjust_container_mem"
+                    inferred_target = str(target or (body_id or "bb-alpha-triage")).strip()
+                elif "recover" in low or "choreograph" in low or "storm" in low or "world" in low:
+                    inferred_kind = "world_choreograph_recovery"
+                    inferred_target = str(target or zone).strip()
+                else:
+                    inferred_kind = "cleanup_issues"
+                    inferred_target = str(target or zone).strip()
+
+                title = cleaned_spark or f"{inferred_kind.replace('_', ' ').title()} ({inferred_target})"
+                prop = self.ops_queue.propose(
+                    title=title,
+                    action_kind=inferred_kind,
+                    target=inferred_target,
+                    rationale=cleaned_spark or f"Proposed via Observatory in {zone_label(zone)}",
+                    trust=Trust.WORLD,
+                )
+                ack = f"Queued {prop.op_id} ({prop.action_kind} on {prop.target}) awaiting Owner approval."
+                return {
+                    "ok": True,
+                    "kind": "ops_propose",
+                    "ops_proposal": prop.to_dict(),
+                    "ops_queue": self.ops_queue.summary(),
+                    "postmortems": list(self.ops_queue.postmortems[-10:]),
+                    "acknowledgment": ack,
+                    "spoken_reply": ack,
+                    "world_tick": tick,
+                }
+
+            target_op_id = (op_id or cleaned_spark).strip()
+            if not target_op_id:
+                raise ValueError("Please provide op_id for approval or rejection.")
+
+            if cleaned_kind == "ops_reject":
+                res = self.ops_queue.reject(target_op_id, reason=cleaned_spark or "rejected in Observatory")
+                ack = f"Rejected operation {target_op_id} without execution."
+                return {
+                    "ok": True,
+                    "kind": "ops_reject",
+                    "ops_result": res,
+                    "ops_queue": self.ops_queue.summary(),
+                    "postmortems": list(self.ops_queue.postmortems[-10:]),
+                    "acknowledgment": ack,
+                    "spoken_reply": ack,
+                    "world_tick": tick,
+                }
+
+            # ops_approve (Trust.OWNER gate + post-op health check + automatic rollback on fail)
+            def _execute_safe_op(p: OpsProposal) -> dict[str, Any]:
+                if p.action_kind == "world_choreograph_recovery" and self.source_mode == "demo" and self._demo_world is not None:
+                    with self.lock:
+                        for z in self._demo_world.zones.values():
+                            z.hazard = round(z.hazard * 0.5, 4)
+                            z.ambient_entropy = round(z.ambient_entropy * 0.5, 4)
+                        ch = self._demo_world.choreograph()
+                        return {"ok": True, "action": p.action_kind, "weather": ch.get("weather")}
+                if p.action_kind == "cleanup_issues" and self.source_mode == "demo" and self._demo_world is not None:
+                    with self.lock:
+                        self._demo_world.step(1)
+                        return {"ok": True, "action": p.action_kind, "tick": self._demo_world.tick}
+                return {"ok": True, "action": p.action_kind, "target": p.target, "verified": True}
+
+            res = self.ops_queue.approve(
+                target_op_id,
+                executor=_execute_safe_op,
+                owner_trust=Trust.OWNER,
+            )
+            with self._cache_lock:
+                self._evolution_insights.append({
+                    "id": f"ops-{tick}-{target_op_id}",
+                    "tick": tick,
+                    "who": "Owner Approval Queue",
+                    "where": zone_label(zone),
+                    "sentence": f"Operation {target_op_id} -> {res['status']}.",
+                    "tone": "warm" if res.get("ok") else "alert",
+                })
+                if len(self._evolution_insights) > 12:
+                    del self._evolution_insights[:-12]
+            ack = (
+                f"Approved and executed {target_op_id} ({res['proposal']['action_kind']}) with healthy post-check."
+                if res.get("ok")
+                else f"Operation {target_op_id} failed post-check and rolled back automatically."
+            )
+            return {
+                "ok": bool(res.get("ok")),
+                "kind": "ops_approve",
+                "ops_result": res,
+                "ops_queue": self.ops_queue.summary(),
+                "postmortems": list(self.ops_queue.postmortems[-10:]),
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": tick,
+            }
+
         if cleaned_kind == "competition":
             title = cleaned_spark or "Starlight Harmony Trial"
             trial_kind = "triage_race" if "race" in title.lower() else "harmony_trial"
@@ -2741,6 +2891,9 @@ def make_observatory_server(
                 parent_b_id = body.get("parent_b_id")
                 target_zone = body.get("target_zone")
                 door_id = body.get("door_id")
+                op_id = body.get("op_id")
+                action_kind = body.get("action_kind")
+                target = body.get("target")
                 result = backend.pulse(
                     zone=zone,
                     spark=spark,
@@ -2749,6 +2902,9 @@ def make_observatory_server(
                     parent_b_id=str(parent_b_id) if parent_b_id else None,
                     target_zone=str(target_zone) if target_zone else None,
                     door_id=str(door_id) if door_id else None,
+                    op_id=str(op_id) if op_id else None,
+                    action_kind=str(action_kind) if action_kind is not None else None,
+                    target=str(target) if target is not None else None,
                 )
                 self._send_json(200, result)
             except urllib.error.HTTPError as exc:

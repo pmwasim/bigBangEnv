@@ -450,6 +450,15 @@ body {
   flex-shrink: 0;
 }
 
+.mid-hud-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.ops-inbox-pill,
 .competition-banner {
   display: inline-flex;
   align-items: center;
@@ -466,6 +475,19 @@ body {
   transition: transform 0.2s var(--ease-organic), border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
+.ops-inbox-pill {
+  color: var(--emerald-flow);
+  border-color: rgba(79, 227, 193, 0.32);
+  box-shadow: 0 0 20px rgba(79, 227, 193, 0.12), var(--shadow-cosmic);
+}
+
+.ops-inbox-pill.has-pending {
+  color: var(--soul-gold);
+  border-color: rgba(251, 138, 112, 0.56);
+  box-shadow: 0 0 24px rgba(251, 138, 112, 0.22), var(--shadow-cosmic);
+}
+
+.ops-inbox-pill:hover,
 .competition-banner:hover {
   transform: translateY(-1px);
   border-color: rgba(246, 196, 109, 0.62);
@@ -599,6 +621,13 @@ body {
 .research-cite.is-coral {
   color: var(--coral-turbulence);
   background: rgba(251, 138, 112, 0.15);
+}
+
+.ops-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
 }
 
 .podium-list,
@@ -1782,6 +1811,20 @@ body {
 
   .mid-hud-row {
     margin-top: 6px;
+    gap: 6px;
+  }
+
+  .mid-hud-pills {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .ops-inbox-pill,
+  .competition-banner {
+    padding: 6px 11px;
+    font-size: 0.74rem;
+    gap: 6px;
   }
 
   .camera-controls {
