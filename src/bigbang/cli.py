@@ -133,6 +133,33 @@ def cmd_train(args: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
+def cmd_ops(args: argparse.Namespace) -> int:
+    from .operations import OperationsQueue, ops_health_check
+    from .signal import Trust
+
+    if args.action == "diagnose":
+        _print(ops_health_check())
+        return 0
+    q = OperationsQueue(state_path=args.state)
+    if args.action == "list":
+        _print({"queue": q.summary(), "postmortems": q.postmortems})
+        return 0
+    if args.action == "propose":
+        prop = q.propose(args.title, args.kind, args.target, args.rationale, trust=Trust.WORLD)
+        _print(prop.to_dict())
+        return 0
+    if not args.op_id:
+        print("error: --op-id is required for approve/reject", file=sys.stderr)
+        return 2
+    if args.action == "approve":
+        res = q.approve(args.op_id, owner_trust=Trust.OWNER)
+        _print(res)
+        return 0 if res.get("ok") else 1
+    res = q.reject(args.op_id, reason=args.reason)
+    _print(res)
+    return 0
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     from .research import run_research
 
@@ -175,6 +202,33 @@ def cmd_code(args: argparse.Namespace) -> int:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2, default=str)
     return 0 if report["passed"] else 1
+
+
+def cmd_ops(args: argparse.Namespace) -> int:
+    from .operations import OperationsQueue, ops_health_check
+    from .signal import Trust
+
+    if args.action == "diagnose":
+        _print(ops_health_check())
+        return 0
+    q = OperationsQueue(state_path=args.state)
+    if args.action == "list":
+        _print({"queue": q.summary(), "postmortems": q.postmortems})
+        return 0
+    if args.action == "propose":
+        prop = q.propose(args.title, args.kind, args.target, args.rationale, trust=Trust.WORLD)
+        _print(prop.to_dict())
+        return 0
+    if not args.op_id:
+        print("error: --op-id is required for approve/reject", file=sys.stderr)
+        return 2
+    if args.action == "approve":
+        res = q.approve(args.op_id, owner_trust=Trust.OWNER)
+        _print(res)
+        return 0 if res.get("ok") else 1
+    res = q.reject(args.op_id, reason=args.reason)
+    _print(res)
+    return 0
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
@@ -379,6 +433,17 @@ def build_parser() -> argparse.ArgumentParser:
     cd_cmd.add_argument("--no-apply", action="store_true", help="dry-run without applying edits")
     cd_cmd.add_argument("--out", help="optional JSON output path")
     cd_cmd.set_defaults(func=cmd_code)
+
+    op_cmd = sub.add_parser("ops", help="safe host diagnostics and Trust.OWNER operations approval queue")
+    op_cmd.add_argument("action", choices=["diagnose", "propose", "list", "approve", "reject"])
+    op_cmd.add_argument("--state", default="./ops_queue.json", help="operations queue persistence JSON path")
+    op_cmd.add_argument("--title", default="Routine sanctuary maintenance")
+    op_cmd.add_argument("--kind", default="cleanup_issues", help="allowlisted action_kind for propose")
+    op_cmd.add_argument("--target", default="hub", help="allowlisted target for propose")
+    op_cmd.add_argument("--rationale", default="Requested via bigbang ops CLI")
+    op_cmd.add_argument("--op-id", help="operation ID for approve/reject")
+    op_cmd.add_argument("--reason", default="", help="rejection reason")
+    op_cmd.set_defaults(func=cmd_ops)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")

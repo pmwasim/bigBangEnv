@@ -193,6 +193,9 @@ const camZoomOutBtn = document.getElementById("cam-zoom-out");
 const camZoomLevelBtn = document.getElementById("cam-zoom-level");
 const competitionBannerEl = document.getElementById("competition-banner");
 const competitionTextEl = document.getElementById("competition-text");
+const opsInboxBtn = document.getElementById("ops-inbox-btn");
+const opsInboxOrbEl = document.getElementById("ops-inbox-orb");
+const opsInboxTextEl = document.getElementById("ops-inbox-text");
 const playgroundPopoverEl = document.getElementById("playground-popover");
 const playgroundCloseBtn = document.getElementById("playground-close-btn");
 const podiumTitleEl = document.getElementById("podium-title");
@@ -772,6 +775,8 @@ function focusWorldPoint(wx, wy, wz, minZoom = 2.4, mode = "inspect") {
 function syncInspectorOpenClass() {
   const open = Boolean(placePopoverEl && !placePopoverEl.classList.contains("hidden"));
   sanctuaryHudEl?.classList.toggle("inspector-open", open);
+  const opsOpen = open && state.activePlace?.type === "ops";
+  opsInboxBtn?.setAttribute("aria-expanded", String(opsOpen));
 }
 
 function closePlacePopover() {
@@ -2594,6 +2599,50 @@ function renderCompetitionBanner(world) {
     competitionTextEl.textContent = "Starlight Arena · Trial Podium";
   }
   renderPlaygroundPopover();
+  renderOpsInboxPill(world);
+}
+
+function renderOpsInboxPill(world) {
+  if (!opsInboxBtn || !opsInboxTextEl) return;
+  const q = world?.ops_queue || {};
+  const items = Array.isArray(q.items) ? q.items : [];
+  const pendingCount = Number(
+    q.pending != null ? q.pending : items.filter((i) => i.status === "pending_approval").length
+  );
+  opsInboxTextEl.textContent = pendingCount > 0 ? `Ops Queue · ${pendingCount} Pending` : "Ops Queue";
+  opsInboxBtn.classList.toggle("has-pending", pendingCount > 0);
+  if (opsInboxOrbEl) {
+    opsInboxOrbEl.className = pendingCount > 0 ? "pill-orb amber-orb" : "pill-orb emerald-orb";
+  }
+}
+
+async function respondToOpsProposal(opId, kind) {
+  const actionLabel = kind === "ops_approve" ? "Approving and executing" : "Rejecting";
+  sparkFeedbackEl.textContent = `${actionLabel} proposal ${opId}…`;
+  try {
+    const res = await fetch("/api/pulse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        zone: "hub",
+        kind,
+        op_id: opId,
+        spark: kind === "ops_approve" ? `Owner approved ${opId}` : `Owner rejected ${opId}`,
+      }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || result.ok === false) {
+      throw new Error(result.error || "Operation decision failed");
+    }
+    const opRes = result.ops_result || {};
+    const status = opRes.status || (kind === "ops_approve" ? "executed" : "rejected");
+    sparkFeedbackEl.textContent =
+      result.acknowledgment || `Operation ${opId} → ${prettifyPhrase(status)}.`;
+    await refreshUniverse();
+    openPlaceInspector({ type: "ops", diagnostic: state.latestOpsDiagnostic });
+  } catch (err) {
+    sparkFeedbackEl.textContent = err?.message || "Could not process operation decision.";
+  }
 }
 
 function renderPlaygroundPopover() {
@@ -3028,6 +3077,121 @@ function openPlaceInspector(hit) {
       });
     }
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "ops") {
+    const world = state.universe?.world || {};
+    const q = world.ops_queue || {};
+    const items = Array.isArray(q.items) ? q.items : [];
+    const postmortems = Array.isArray(world.postmortems) ? world.postmortems : [];
+    const pendingItems = items.filter((i) => i.status === "pending_approval");
+    const historyItems = items.filter((i) => i.status !== "pending_approval").slice(-4).reverse();
+    const diag = hit.diagnostic || state.latestOpsDiagnostic;
+
+    placeEyebrowEl.textContent = "Safe Operations · Owner Governance";
+    placeTitleEl.textContent = "Ops Health & Approval Queue";
+    placeStoryEl.textContent =
+      "Read-only diagnostics and Owner-gated operational actions with post-op verification and automatic rollback.";
+
+    addPlaceMetaChip(`${pendingItems.length} Pending`, pendingItems.length > 0 ? "is-coral" : "is-gold");
+    if (q.executed != null) addPlaceMetaChip(`${q.executed} Executed`);
+    if (q.rolled_back) addPlaceMetaChip(`${q.rolled_back} Rolled Back`, "is-coral");
+    if (postmortems.length) addPlaceMetaChip(`${postmortems.length} Postmortems`);
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+
+    if (diag) {
+      const diagOk = Boolean(diag.ok ?? diag.healthy ?? true);
+      const svcMap = diag.services && typeof diag.services === "object" && !Array.isArray(diag.services)
+        ? Object.entries(diag.services).map(([k, v]) => `${k}:${v}`).join(", ")
+        : Array.isArray(diag.services)
+          ? diag.services.map((s) => `${s.name || s.unit}:${s.state || s.status || "ok"}`).join(", ")
+          : "";
+      const detailParts = [
+        diag.summary || (diagOk ? `Host ${diag.host || "sanctuary"} healthy.` : "Diagnostic reported warnings."),
+        diag.disk_free_gb != null ? `Disk ${Number(diag.disk_free_gb).toFixed(1)} GB free` : "",
+        diag.disk_pct != null ? `Disk ${Number(diag.disk_pct).toFixed(1)}% used` : "",
+        diag.mem_used_pct != null ? `RAM ${Math.round(Number(diag.mem_used_pct))}%` : "",
+        diag.load_1m != null ? `Load ${Number(diag.load_1m).toFixed(2)}` : "",
+        svcMap,
+      ].filter(Boolean);
+      appendInspectorListItem(
+        listWrap,
+        `Health Check · ${diagOk ? "HEALTHY" : "CHECK"}`,
+        detailParts.join(" · "),
+        diagOk ? "is-emerald" : "is-coral"
+      );
+    }
+
+    if (!pendingItems.length) {
+      appendInspectorListItem(
+        listWrap,
+        "Approval Queue Clear",
+        "No pending proposals right now. Use Propose Operation in the bottom bar to queue a safe action.",
+        "is-emerald"
+      );
+    } else {
+      pendingItems.forEach((op) => {
+        const oid = op.op_id || op.id;
+        const card = document.createElement("div");
+        card.className = "research-finding-item";
+        const badge = document.createElement("span");
+        badge.className = "research-cite is-amber";
+        badge.textContent = `Pending · ${op.action_kind || "action"}${op.target ? ` (${op.target})` : ""}`;
+        card.appendChild(badge);
+
+        const body = document.createElement("div");
+        const riskTxt = op.risk != null ? ` · Risk ${Math.round(Number(op.risk) * 100)}%` : "";
+        body.textContent = `${op.title || oid}: ${op.rationale || "Awaiting Trust.OWNER decision."}${riskTxt}`;
+        card.appendChild(body);
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "ops-item-actions";
+        const approveBtn = document.createElement("button");
+        approveBtn.type = "button";
+        approveBtn.className = "glow-btn small-glow";
+        approveBtn.textContent = "Approve & Run";
+        approveBtn.addEventListener("click", () => respondToOpsProposal(oid, "ops_approve"));
+
+        const rejectBtn = document.createElement("button");
+        rejectBtn.type = "button";
+        rejectBtn.className = "ghost-btn small-ghost";
+        rejectBtn.textContent = "Reject";
+        rejectBtn.addEventListener("click", () => respondToOpsProposal(oid, "ops_reject"));
+
+        btnRow.append(approveBtn, rejectBtn);
+        card.appendChild(btnRow);
+        listWrap.appendChild(card);
+      });
+    }
+
+    historyItems.forEach((op) => {
+      const oid = op.op_id || op.id;
+      const st = String(op.status || "executed");
+      const tone = st === "rolled_back" || st === "rejected" ? "is-coral" : "is-emerald";
+      appendInspectorListItem(
+        listWrap,
+        `${prettifyPhrase(st)} · ${op.action_kind || oid}`,
+        op.title || op.rationale || "Recorded operation outcome.",
+        tone
+      );
+    });
+
+    postmortems.slice(-3).reverse().forEach((pm) => {
+      const lessons = Array.isArray(pm.lessons) ? pm.lessons.join(" · ") : (pm.lessons || "");
+      appendInspectorListItem(
+        listWrap,
+        `Postmortem · ${pm.op_id || pm.id || "incident"}`,
+        `${pm.cause || "Post-op health check failed"}${pm.rollback_ok ? " (Rollback verified)" : ""}${lessons ? ` — ${lessons}` : ""}`,
+        "is-coral"
+      );
+    });
+
+    placeChildrenEl.appendChild(listWrap);
+    addPlaceActionBtn("Run Health Check", "glow-btn small-glow", () => {
+      sparkKindEl.value = "ops_diagnose";
+      sparkForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
   }
 
   if (hit.type === "zone") {
@@ -3406,6 +3570,18 @@ vitalityPillBtn.addEventListener("click", () => {
 
 competitionBannerEl.addEventListener("click", () => openPlaygroundPopover(competitionBannerEl));
 
+if (opsInboxBtn) {
+  opsInboxBtn.addEventListener("click", () => {
+    const alreadyOpen = !placePopoverEl.classList.contains("hidden") && state.activePlace?.type === "ops";
+    if (alreadyOpen) {
+      closePlacePopover();
+      state.activePlace = null;
+    } else {
+      openPlaceInspector({ type: "ops", diagnostic: state.latestOpsDiagnostic });
+    }
+  });
+}
+
 playgroundCloseBtn.addEventListener("click", () => {
   playgroundPopoverEl.classList.add("hidden");
   competitionBannerEl.setAttribute("aria-expanded", "false");
@@ -3550,6 +3726,18 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Running Plan → Sandbox Edit → Verification checks…",
     ripple: "#4fe3c1",
   },
+  ops_diagnose: {
+    placeholder: "Optional host or service focus (or click Send a Spark)…",
+    defaultText: () => "Run read-only sanctuary health check",
+    progress: () => "Running read-only Ops Health Check…",
+    ripple: "#4fe3c1",
+  },
+  ops_propose: {
+    placeholder: "Describe operation proposal (e.g. cleanup_issues, world_choreograph_recovery)…",
+    defaultText: () => "world_choreograph_recovery: Gentle sanctuary recovery check",
+    progress: () => "Queueing operation proposal for Owner approval…",
+    ripple: "#f6c46d",
+  },
 };
 
 if (sparkKindEl) {
@@ -3602,6 +3790,21 @@ sparkForm.addEventListener("submit", async (ev) => {
       sparkFeedbackEl.textContent =
         `Sandbox build ${passed ? "PASSED" : "FAILED"}${report.rolled_back ? " (Rolled Back)" : ""} (${report.model_used || "coder"}).`;
       openPlaceInspector({ type: "code", report });
+    } else if (kind === "ops_diagnose") {
+      const diag = result.ops_diagnostic || result.diagnostic || { ok: true, summary: result.acknowledgment };
+      state.latestOpsDiagnostic = diag;
+      sparkFeedbackEl.textContent = result.acknowledgment || diag.summary || "Ops Health Check completed.";
+      await refreshUniverse();
+      openPlaceInspector({ type: "ops", diagnostic: diag });
+      return;
+    } else if (kind === "ops_propose") {
+      const prop = result.ops_proposal || result.proposal;
+      const pid = prop?.op_id || prop?.id;
+      sparkFeedbackEl.textContent =
+        result.acknowledgment || (prop ? `Queued pending approval: ${prop.title || pid}` : "Operation queued for Owner approval.");
+      await refreshUniverse();
+      openPlaceInspector({ type: "ops", diagnostic: state.latestOpsDiagnostic });
+      return;
     } else {
       sparkFeedbackEl.textContent =
         result.acknowledgment || result.story || `Your spark now glows inside ${prettifyZone(zone)}.`;
