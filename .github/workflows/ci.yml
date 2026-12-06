@@ -27,6 +27,12 @@ jobs:
         run: bigbang eval --out evaluation.md
       - name: Operations walkthrough
         run: examples/caretaker/operate.sh "$RUNNER_TEMP/caretaker"
+      - name: Verify non-editable wheel package data
+        if: matrix.python-version == '3.13'
+        run: |
+          pip install --no-deps .
+          python -c "import pathlib, bigbang; p = pathlib.Path(bigbang.__file__).parent; assert (p / 'web' / 'assets' / 'being_rig.glb').is_file(); assert (p / 'web' / 'vendor' / 'three' / 'three.module.js').is_file(); print('package-data OK')"
+          pip install --no-deps -e .
       - name: Upload evaluation report
         if: always() && matrix.python-version == '3.13'
         uses: actions/upload-artifact@v4

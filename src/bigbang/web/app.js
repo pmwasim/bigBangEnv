@@ -3231,6 +3231,39 @@ function openPlaceInspector(hit) {
     }
     placeChildrenEl.appendChild(listWrap);
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "traces") {
+    const tsum = hit.trace_spans || state.universe?.world?.trace_spans || {};
+    const spans = Array.isArray(tsum.recent) ? tsum.recent : [];
+    placeEyebrowEl.textContent = "Execution Span Tracer";
+    placeTitleEl.textContent = "Live Execution Traces";
+    placeStoryEl.textContent =
+      `Latency & outcome breakdown across Research, Planning, Coding, and Ops (${tsum.total_spans ?? spans.length} spans).`;
+    addPlaceMetaChip(`${tsum.total_spans ?? spans.length} Spans`, "is-emerald");
+    if (tsum.avg_ms != null) addPlaceMetaChip(`Avg ${tsum.avg_ms} ms`, "is-gold");
+    if (tsum.errors) addPlaceMetaChip(`${tsum.errors} Errors`, "is-coral");
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "research-findings-list";
+    if (!spans.length) {
+      appendInspectorListItem(
+        listWrap,
+        "No Spans Recorded Yet",
+        "Run Deep Research, Plan Task, or Sandbox Code to inspect step latency.",
+        "is-gold"
+      );
+    } else {
+      spans.slice(0, 8).forEach((sp) => {
+        const tone = sp.status === "ok" ? "is-emerald" : "is-coral";
+        appendInspectorListItem(
+          listWrap,
+          `${sp.name || sp.kind} · ${sp.duration_ms ?? 0} ms`,
+          `${sp.kind || "span"} · status=${sp.status || "ok"}${sp.error ? ` (${sp.error})` : ""}`,
+          tone
+        );
+      });
+    }
+    placeChildrenEl.appendChild(listWrap);
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
   }
 
   if (hit.type === "zone") {
@@ -3789,6 +3822,12 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Searching persistent SQLite FTS5 long-term memory…",
     ripple: "#a78bfa",
   },
+  traces: {
+    placeholder: "Inspect execution span latencies (click Send a Spark)…",
+    defaultText: () => "recent spans",
+    progress: () => "Collecting live execution span timings…",
+    ripple: "#60d9f6",
+  },
 };
 
 if (sparkKindEl) {
@@ -3868,6 +3907,12 @@ sparkForm.addEventListener("submit", async (ev) => {
         query: result.query || message,
         hits: result.memory_hits || [],
         stats: result.memory_stats || {},
+      });
+    } else if (kind === "traces") {
+      sparkFeedbackEl.textContent = result.acknowledgment || "Trace spans loaded.";
+      openPlaceInspector({
+        type: "traces",
+        trace_spans: result.trace_spans || {},
       });
     } else {
       sparkFeedbackEl.textContent =
