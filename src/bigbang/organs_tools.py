@@ -618,6 +618,72 @@ class ToolOrganRegistry:
                 "reason": "check_timeout",
             }
 
+    def delegate_swarm(self, *, goal: str = "", mode: str = "full") -> dict[str, Any]:
+        """Hands orchestration tool: execute an SDLC ExecutionGraph via SwarmCoordinator."""
+        from .orchestration import SwarmCoordinator
+
+        coord = SwarmCoordinator()
+        res = coord.run_loop(goal=str(goal or "verify bigBangEnv"), mode=str(mode or "full"))
+        ok = bool(res.get("ok"))
+        self.states["hands"].record(ok=ok)
+        return {
+            "ok": ok,
+            "organ": "hands",
+            "tool": "delegate_swarm",
+            "swarm": res,
+        }
+
+    def run_crew(
+        self,
+        *,
+        goal: str = "",
+        preset: str = "engineering",
+        process: str = "sequential",
+    ) -> dict[str, Any]:
+        """Hands orchestration tool: run a role-based AgenticCrew."""
+        from .crew import build_default_crew
+
+        crew = build_default_crew(
+            goal=str(goal or "verify bigBangEnv"),
+            preset=str(preset or "engineering"),
+            process=str(process or "sequential"),
+        )
+        res = crew.kickoff(goal=str(goal or "verify bigBangEnv"))
+        ok = bool(res.get("ok"))
+        self.states["hands"].record(ok=ok)
+        return {
+            "ok": ok,
+            "organ": "hands",
+            "tool": "run_crew",
+            "crew_run": res,
+        }
+
+    def run_workflow(
+        self,
+        *,
+        name: str = "feature-delivery",
+        goal: str = "",
+        workflows_dir: str = ".bigbang/workflows",
+    ) -> dict[str, Any]:
+        """Hands orchestration tool: execute a declarative `.bigbang/workflows/*.json` pipeline."""
+        from pathlib import Path
+        from .workflows import WorkflowRunner, load_workflow
+
+        target = Path(workflows_dir) / f"{name}.json"
+        if not target.is_file():
+            self.states["hands"].record(ok=False)
+            return {"ok": False, "organ": "hands", "tool": "run_workflow", "reason": f"workflow not found: {target}"}
+        spec = load_workflow(target)
+        res = WorkflowRunner().run(spec, goal=str(goal or spec.description))
+        ok = bool(res.get("ok"))
+        self.states["hands"].record(ok=ok)
+        return {
+            "ok": ok,
+            "organ": "hands",
+            "tool": "run_workflow",
+            "workflow_run": res,
+        }
+
     def run_tool(self, organ_name: str, tool_name: str, **kwargs: Any) -> dict[str, Any]:
         dispatch = {
             ("eyes", "inspect_issue"): self.inspect_issue,
@@ -631,6 +697,9 @@ class ToolOrganRegistry:
             ("hands", "create_file"): self.create_file,
             ("hands", "rollback_edit"): self.rollback_edit,
             ("hands", "run_checks"): self.run_checks,
+            ("hands", "delegate_swarm"): self.delegate_swarm,
+            ("hands", "run_crew"): self.run_crew,
+            ("hands", "run_workflow"): self.run_workflow,
             ("legs", "route_step"): self.route_step,
             ("tongue", "compose_verdict"): self.compose_verdict,
             ("tongue", "compose_research_brief"): self.compose_research_brief,
