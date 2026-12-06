@@ -190,6 +190,20 @@ def cmd_worktree(args: argparse.Namespace) -> int:
     return 0 if rep.get("verification", {}).get("passed") else 1
 
 
+def cmd_swarm(args: argparse.Namespace) -> int:
+    from .orchestration import SwarmCoordinator
+
+    coord = SwarmCoordinator()
+    rep = coord.run_loop(
+        goal=args.goal,
+        mode=args.mode,
+        max_debug_iterations=args.max_debug_iterations,
+    )
+    rep["trace_spans"] = coord.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     from .research import run_research
 
@@ -289,6 +303,20 @@ def cmd_worktree(args: argparse.Namespace) -> int:
         cleanup_worktree(rep["repo_dir"], rep["worktree_dir"], branch=rep["branch"], delete_branch=True)
     _print(rep)
     return 0 if rep.get("verification", {}).get("passed") else 1
+
+
+def cmd_swarm(args: argparse.Namespace) -> int:
+    from .orchestration import SwarmCoordinator
+
+    coord = SwarmCoordinator()
+    rep = coord.run_loop(
+        goal=args.goal,
+        mode=args.mode,
+        max_debug_iterations=args.max_debug_iterations,
+    )
+    rep["trace_spans"] = coord.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
@@ -518,6 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
     wt_cmd.add_argument("--repo", default=".", help="git repository root")
     wt_cmd.add_argument("--cleanup", action="store_true", help="remove temporary worktree and branch after verification")
     wt_cmd.set_defaults(func=cmd_worktree)
+
+    sw_cmd = sub.add_parser("swarm", help="run end-to-end SDLC agentic loop, execution graph, and team")
+    sw_cmd.add_argument("--goal", default="verify and maintain bigBangEnv", help="goal for the SDLC execution graph")
+    sw_cmd.add_argument("--mode", choices=["full", "debug", "release", "audit"], default="full")
+    sw_cmd.add_argument("--max-debug-iterations", type=int, default=2)
+    sw_cmd.set_defaults(func=cmd_swarm)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")

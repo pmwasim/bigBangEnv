@@ -39,6 +39,7 @@ from .runtime import StateDir
 from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .tracing import SpanRecorder
+from .orchestration import SwarmCoordinator
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
 from .worktree_coding import cleanup_worktree, commit_worktree_change, run_worktree_code
 from .world import (
@@ -1009,6 +1010,7 @@ class ObservatoryBackend:
         self.ops_queue = OperationsQueue()
         self._last_ops_diagnostic: dict[str, Any] | None = None
         self.tracer = SpanRecorder(max_spans=120)
+        self.swarm = SwarmCoordinator(tracer=self.tracer)
         mem_path = memory_db_path or os.environ.get("BIGBANG_MEMORY_DB") or ":memory:"
         self.memory = LongTermMemory(mem_path)
         self._hydrate_from_memory()
@@ -1517,6 +1519,7 @@ class ObservatoryBackend:
                 "ops_diagnostic": self._last_ops_diagnostic,
                 "memory_stats": self.memory.stats(),
                 "trace_spans": self.tracer.summary(limit=15),
+                "swarm": self.swarm.summary(limit=5),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1970,7 +1973,7 @@ class ObservatoryBackend:
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
-            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search", "traces",
+            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search", "traces", "swarm",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2701,6 +2704,32 @@ class ObservatoryBackend:
                 "ok": True,
                 "kind": "traces",
                 "trace_spans": tsum,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": 0,
+            }
+
+        if cleaned_kind == "swarm":
+            raw_goal = cleaned_spark or "verify and maintain bigBangEnv"
+            mode = "full"
+            for prefix in ("full:", "debug:", "release:", "audit:"):
+                if raw_goal.lower().startswith(prefix):
+                    mode = prefix[:-1]
+                    raw_goal = raw_goal[len(prefix):].strip() or raw_goal
+                    break
+            run = self.swarm.run_loop(goal=raw_goal, mode=mode)
+            graph = run.get("graph", {})
+            nodes = graph.get("nodes", [])
+            done_count = sum(1 for n in nodes if n.get("status") == "completed")
+            ack = (
+                f"Swarm {mode} graph ({graph.get('graph_id')}) finished: "
+                f"{done_count}/{len(nodes)} stages completed (debug_cycles={run.get('debug_cycles', 0)})."
+            )
+            return {
+                "ok": bool(run.get("ok")),
+                "kind": "swarm",
+                "swarm": run,
+                "trace_spans": self.tracer.summary(limit=15),
                 "acknowledgment": ack,
                 "spoken_reply": ack,
                 "world_tick": 0,
