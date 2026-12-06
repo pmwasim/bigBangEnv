@@ -176,6 +176,20 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_worktree(args: argparse.Namespace) -> int:
+    from .worktree_coding import cleanup_worktree, run_worktree_code
+
+    rep = run_worktree_code(
+        args.goal,
+        repo_dir=args.repo,
+        keep_worktree=not args.cleanup,
+    )
+    if args.cleanup and not rep.get("cleaned_up"):
+        cleanup_worktree(rep["repo_dir"], rep["worktree_dir"], branch=rep["branch"], delete_branch=True)
+    _print(rep)
+    return 0 if rep.get("verification", {}).get("passed") else 1
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     from .research import run_research
 
@@ -261,6 +275,20 @@ def cmd_memory(args: argparse.Namespace) -> int:
     finally:
         mem.close()
     return 0
+
+
+def cmd_worktree(args: argparse.Namespace) -> int:
+    from .worktree_coding import cleanup_worktree, run_worktree_code
+
+    rep = run_worktree_code(
+        args.goal,
+        repo_dir=args.repo,
+        keep_worktree=not args.cleanup,
+    )
+    if args.cleanup and not rep.get("cleaned_up"):
+        cleanup_worktree(rep["repo_dir"], rep["worktree_dir"], branch=rep["branch"], delete_branch=True)
+    _print(rep)
+    return 0 if rep.get("verification", {}).get("passed") else 1
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
@@ -484,6 +512,12 @@ def build_parser() -> argparse.ArgumentParser:
     mem_cmd.add_argument("--kind", default=None, help="optional filter: research|plan|code|ops|postmortem")
     mem_cmd.add_argument("--limit", type=int, default=6)
     mem_cmd.set_defaults(func=cmd_memory)
+
+    wt_cmd = sub.add_parser("worktree", help="run Research -> Plan -> Code -> Verify inside an isolated git worktree")
+    wt_cmd.add_argument("--goal", required=True, help="coding goal for isolated worktree branch")
+    wt_cmd.add_argument("--repo", default=".", help="git repository root")
+    wt_cmd.add_argument("--cleanup", action="store_true", help="remove temporary worktree and branch after verification")
+    wt_cmd.set_defaults(func=cmd_worktree)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")

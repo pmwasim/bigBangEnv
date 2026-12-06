@@ -39,6 +39,7 @@ from .runtime import StateDir
 from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
+from .worktree_coding import cleanup_worktree, commit_worktree_change, run_worktree_code
 from .world import (
     _HOME_META,
     _ZONE_COORDS,
@@ -1003,6 +1004,7 @@ class ObservatoryBackend:
         self._research_briefs: list[dict[str, Any]] = []
         self._plan_briefs: list[dict[str, Any]] = []
         self._code_reports: list[dict[str, Any]] = []
+        self._worktree_reports: list[dict[str, Any]] = []
         self.ops_queue = OperationsQueue()
         self._last_ops_diagnostic: dict[str, Any] | None = None
         mem_path = memory_db_path or os.environ.get("BIGBANG_MEMORY_DB") or ":memory:"
@@ -1474,6 +1476,7 @@ class ObservatoryBackend:
             briefs_recent = list(self._research_briefs[-8:])
             plans_recent = list(self._plan_briefs[-8:])
             code_recent = list(self._code_reports[-8:])
+            wt_recent = list(self._worktree_reports[-8:])
             cache_age_s = (
                 round(max(0.0, time.monotonic() - self._incus_cache_ts), 2)
                 if self._incus_has_polled and self._incus_cache_ts > 0.0
@@ -1506,6 +1509,7 @@ class ObservatoryBackend:
                 "research_briefs": briefs_recent,
                 "plan_briefs": plans_recent,
                 "code_reports": code_recent,
+                "worktree_reports": wt_recent,
                 "ops_queue": self.ops_queue.summary(),
                 "postmortems": list(self.ops_queue.postmortems[-10:]),
                 "ops_diagnostic": self._last_ops_diagnostic,
@@ -1963,7 +1967,7 @@ class ObservatoryBackend:
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
-            "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search",
+            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2453,6 +2457,59 @@ class ObservatoryBackend:
                 "world_tick": tick,
             }
 
+        if cleaned_kind == "worktree_code":
+            goal = cleaned_spark or "Add a small verified module in an isolated git worktree"
+            tick = 0
+            if self.source_mode == "demo" and self._demo_world is not None:
+                with self.lock:
+                    tick = self._demo_world.tick
+            candidate_root = Path(__file__).resolve().parents[2]
+            root_dir = candidate_root if (candidate_root / ".git").exists() else Path.cwd()
+            wt_res = run_worktree_code(goal, repo_dir=root_dir, memory=self.memory, keep_worktree=True)
+            stored_wt = {
+                "id": f"wt-{tick}-{len(self._worktree_reports) + 1}",
+                "tick": tick,
+                "zone": zone,
+                **wt_res,
+            }
+            queued_op = None
+            if wt_res.get("changed_files"):
+                queued_op = self.ops_queue.propose(
+                    f"Commit worktree {wt_res['branch']}: {goal[:80]}",
+                    "worktree_commit",
+                    wt_res["branch"],
+                    rationale=f"Verified={wt_res['verification']['passed']} on {len(wt_res['changed_files'])} file(s).",
+                    risk=0.25 if wt_res["verification"]["passed"] else 0.75,
+                    trust=Trust.WORLD,
+                    payload={
+                        "repo_dir": wt_res["repo_dir"],
+                        "worktree_dir": wt_res["worktree_dir"],
+                        "branch": wt_res["branch"],
+                        "changed_files": wt_res["changed_files"],
+                        "git_diff": wt_res["git_diff"],
+                        "verification_passed": bool(wt_res["verification"]["passed"]),
+                    },
+                ).to_dict()
+            with self._cache_lock:
+                self._worktree_reports.append(stored_wt)
+                if len(self._worktree_reports) > 12:
+                    del self._worktree_reports[:-12]
+            verdict = "PASSED" if wt_res["verification"]["passed"] else "FAILED"
+            ack = (
+                f"Worktree {wt_res['branch']} build {verdict} ({len(wt_res['changed_files'])} file(s))"
+                + (f"; queued {queued_op['op_id']} for Owner diff approval." if queued_op else ".")
+            )
+            return {
+                "ok": True,
+                "kind": "worktree_code",
+                "worktree_report": stored_wt,
+                "ops_proposal": queued_op,
+                "ops_queue": self.ops_queue.summary(),
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": tick,
+            }
+
         if cleaned_kind in ("ops_diagnose", "ops_propose", "ops_approve", "ops_reject"):
             tick = 0
             if self.source_mode == "demo" and self._demo_world is not None:
@@ -2532,7 +2589,18 @@ class ObservatoryBackend:
                 raise ValueError("Please provide op_id for approval or rejection.")
 
             if cleaned_kind == "ops_reject":
+                prop_obj = self.ops_queue.proposals.get(target_op_id)
                 res = self.ops_queue.reject(target_op_id, reason=cleaned_spark or "rejected in Observatory")
+                if prop_obj and prop_obj.action_kind == "worktree_commit" and prop_obj.payload:
+                    try:
+                        cleanup_worktree(
+                            prop_obj.payload.get("repo_dir", "."),
+                            prop_obj.payload.get("worktree_dir", "."),
+                            branch=prop_obj.payload.get("branch"),
+                            delete_branch=True,
+                        )
+                    except Exception:
+                        pass
                 ack = f"Rejected operation {target_op_id} without execution."
                 return {
                     "ok": True,
@@ -2547,6 +2615,13 @@ class ObservatoryBackend:
 
             # ops_approve (Trust.OWNER gate + post-op health check + automatic rollback on fail)
             def _execute_safe_op(p: OpsProposal) -> dict[str, Any]:
+                if p.action_kind == "worktree_commit" and p.payload:
+                    return commit_worktree_change(
+                        p.payload["repo_dir"],
+                        p.payload["worktree_dir"],
+                        p.payload["branch"],
+                        message=p.title,
+                    )
                 if p.action_kind == "world_choreograph_recovery" and self.source_mode == "demo" and self._demo_world is not None:
                     with self.lock:
                         for z in self._demo_world.zones.values():
