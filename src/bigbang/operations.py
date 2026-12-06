@@ -23,6 +23,7 @@ ALLOWED_ACTION_KINDS: tuple[str, ...] = (
     "vacuum_logs",
     "adjust_container_mem",
     "world_choreograph_recovery",
+    "worktree_commit",
 )
 
 DEFAULT_DIAG_SERVICES: tuple[str, ...] = (
@@ -150,6 +151,7 @@ class OpsProposal:
     decided_at: float | None = None
     outcome: dict[str, Any] | None = None
     post_check: dict[str, Any] | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -165,6 +167,7 @@ class OpsProposal:
             "decided_at": self.decided_at,
             "outcome": self.outcome,
             "post_check": self.post_check,
+            "payload": dict(self.payload),
         }
 
     @classmethod
@@ -187,6 +190,7 @@ class OpsProposal:
             decided_at=float(data["decided_at"]) if data.get("decided_at") is not None else None,
             outcome=data.get("outcome"),
             post_check=data.get("post_check"),
+            payload=dict(data.get("payload") or {}),
         )
 
 
@@ -233,6 +237,7 @@ class OperationsQueue:
         *,
         risk: float = 0.35,
         trust: Trust = Trust.WORLD,
+        payload: dict[str, Any] | None = None,
     ) -> OpsProposal:
         """Queue an allowlisted operational proposal; never executes without explicit Trust.OWNER approval."""
         safe_target = validate_op_target(action_kind, target)
@@ -248,6 +253,7 @@ class OperationsQueue:
                 risk=max(0.0, min(1.0, float(risk))),
                 trust=int(trust),
                 status="pending_approval",
+                payload=dict(payload or {}),
             )
             self.proposals[op_id] = prop
             self.order.append(op_id)

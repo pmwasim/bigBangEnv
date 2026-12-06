@@ -3144,6 +3144,13 @@ function openPlaceInspector(hit) {
         body.textContent = `${op.title || oid}: ${op.rationale || "Awaiting Trust.OWNER decision."}${riskTxt}`;
         card.appendChild(body);
 
+        if (op.payload && op.payload.git_diff) {
+          const pre = document.createElement("pre");
+          pre.style.cssText = "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(5,8,20,0.65);font-size:0.68rem;max-height:110px;overflow:auto;white-space:pre-wrap;";
+          pre.textContent = String(op.payload.git_diff).slice(0, 600);
+          card.appendChild(pre);
+        }
+
         const btnRow = document.createElement("div");
         btnRow.className = "ops-item-actions";
         const approveBtn = document.createElement("button");
@@ -3758,6 +3765,12 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Running Plan → Sandbox Edit → Verification checks…",
     ripple: "#4fe3c1",
   },
+  worktree_code: {
+    placeholder: "Describe a coding goal on an isolated git worktree branch…",
+    defaultText: () => "Add a small verified module in an isolated git worktree",
+    progress: () => "Running Worktree Edit → Verify → Queueing Diff for Owner approval…",
+    ripple: "#4fe3c1",
+  },
   ops_diagnose: {
     placeholder: "Optional host or service focus (or click Send a Spark)…",
     defaultText: () => "Run read-only sanctuary health check",
@@ -3828,6 +3841,11 @@ sparkForm.addEventListener("submit", async (ev) => {
       sparkFeedbackEl.textContent =
         `Sandbox build ${passed ? "PASSED" : "FAILED"}${report.rolled_back ? " (Rolled Back)" : ""} (${report.model_used || "coder"}).`;
       openPlaceInspector({ type: "code", report });
+    } else if (kind === "worktree_code" && result.worktree_report) {
+      sparkFeedbackEl.textContent = result.acknowledgment || "Worktree diff queued for Owner approval.";
+      await refreshUniverse();
+      openPlaceInspector({ type: "ops", diagnostic: state.latestOpsDiagnostic });
+      return;
     } else if (kind === "ops_diagnose") {
       const diag = result.ops_diagnostic || result.diagnostic || { ok: true, summary: result.acknowledgment };
       state.latestOpsDiagnostic = diag;

@@ -23,7 +23,8 @@ from bigbang.signal import Trust
 def test_allowlist_and_regex_injection_rejection() -> None:
     assert validate_unit_name("bigbang-observatory.service") == "bigbang-observatory.service"
     assert validate_unit_name("ollama") == "ollama"
-    assert len(ALLOWED_ACTION_KINDS) == 5
+    assert len(ALLOWED_ACTION_KINDS) == 6
+    assert "worktree_commit" in ALLOWED_ACTION_KINDS
 
     for bad_unit in ("ssh.service", "bigbang-world.service;rm -rf /", "$(id)", "nginx", "../bad"):
         with pytest.raises(ValueError):
