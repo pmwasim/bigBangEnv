@@ -17,5 +17,8 @@ When a stage fails, `SwarmCoordinator.run_loop` dispatches `debugger` (bounded b
 ## CLI & GitHub Actions
 ```bash
 bigbang swarm --goal "verify and release" --mode full
+bigbang crew --preset engineering --process hierarchical --goal "review codebase"
+bigbang workflow list
+bigbang workflow run --name feature-delivery --goal "ship feature"
 ```
-Also runnable manually from GitHub Actions via `.github/workflows/agentic-sdlc.yml` (`workflow_dispatch`).
+Also runnable manually from GitHub Actions via `.github/workflows/agentic-sdlc.yml` and `.github/workflows/agentic-crew.yml` (`workflow_dispatch`), and configured declaratively in `.bigbang/workflows/*.json`.

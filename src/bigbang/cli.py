@@ -204,6 +204,41 @@ def cmd_swarm(args: argparse.Namespace) -> int:
     return 0 if rep.get("ok") else 1
 
 
+def cmd_crew(args: argparse.Namespace) -> int:
+    from .crew import build_default_crew
+
+    crew = build_default_crew(
+        goal=args.goal,
+        preset=args.preset,
+        process=args.process,
+    )
+    rep = crew.kickoff(goal=args.goal, max_debug_iterations=args.max_debug_iterations)
+    rep["trace_spans"] = crew.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
+
+
+def cmd_workflow(args: argparse.Namespace) -> int:
+    from pathlib import Path
+    from .workflows import WorkflowRunner, list_workflows, load_workflow
+
+    if args.action == "list":
+        specs = [s.to_dict() for s in list_workflows(args.dir)]
+        _print({"workflows": specs, "count": len(specs)})
+        return 0
+
+    target = Path(args.file) if args.file else Path(args.dir) / f"{args.name}.json"
+    if not target.is_file():
+        _print({"ok": False, "error": f"Workflow not found: {target}"})
+        return 1
+    spec = load_workflow(target)
+    runner = WorkflowRunner()
+    rep = runner.run(spec, goal=args.goal, max_debug_iterations=args.max_debug_iterations)
+    rep["trace_spans"] = runner.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     from .research import run_research
 
@@ -315,6 +350,41 @@ def cmd_swarm(args: argparse.Namespace) -> int:
         max_debug_iterations=args.max_debug_iterations,
     )
     rep["trace_spans"] = coord.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
+
+
+def cmd_crew(args: argparse.Namespace) -> int:
+    from .crew import build_default_crew
+
+    crew = build_default_crew(
+        goal=args.goal,
+        preset=args.preset,
+        process=args.process,
+    )
+    rep = crew.kickoff(goal=args.goal, max_debug_iterations=args.max_debug_iterations)
+    rep["trace_spans"] = crew.tracer.summary(limit=20)
+    _print(rep)
+    return 0 if rep.get("ok") else 1
+
+
+def cmd_workflow(args: argparse.Namespace) -> int:
+    from pathlib import Path
+    from .workflows import WorkflowRunner, list_workflows, load_workflow
+
+    if args.action == "list":
+        specs = [s.to_dict() for s in list_workflows(args.dir)]
+        _print({"workflows": specs, "count": len(specs)})
+        return 0
+
+    target = Path(args.file) if args.file else Path(args.dir) / f"{args.name}.json"
+    if not target.is_file():
+        _print({"ok": False, "error": f"Workflow not found: {target}"})
+        return 1
+    spec = load_workflow(target)
+    runner = WorkflowRunner()
+    rep = runner.run(spec, goal=args.goal, max_debug_iterations=args.max_debug_iterations)
+    rep["trace_spans"] = runner.tracer.summary(limit=20)
     _print(rep)
     return 0 if rep.get("ok") else 1
 
@@ -552,6 +622,22 @@ def build_parser() -> argparse.ArgumentParser:
     sw_cmd.add_argument("--mode", choices=["full", "debug", "release", "audit"], default="full")
     sw_cmd.add_argument("--max-debug-iterations", type=int, default=2)
     sw_cmd.set_defaults(func=cmd_swarm)
+
+    cr_cmd = sub.add_parser("crew", help="run role-based AgenticCrew (sequential, hierarchical, or graph)")
+    cr_cmd.add_argument("--goal", default="verify and review bigBangEnv")
+    cr_cmd.add_argument("--preset", choices=["engineering", "release", "incident"], default="engineering")
+    cr_cmd.add_argument("--process", choices=["sequential", "hierarchical", "graph"], default="sequential")
+    cr_cmd.add_argument("--max-debug-iterations", type=int, default=2)
+    cr_cmd.set_defaults(func=cmd_crew)
+
+    wf_cmd = sub.add_parser("workflow", help="list or run declarative .bigbang/workflows/*.json pipelines")
+    wf_cmd.add_argument("action", choices=["list", "run"])
+    wf_cmd.add_argument("--name", default="feature-delivery", help="workflow name in --dir")
+    wf_cmd.add_argument("--file", help="explicit workflow JSON file path")
+    wf_cmd.add_argument("--dir", default=".bigbang/workflows", help="workflows directory")
+    wf_cmd.add_argument("--goal", default="", help="override goal for workflow execution")
+    wf_cmd.add_argument("--max-debug-iterations", type=int, default=2)
+    wf_cmd.set_defaults(func=cmd_workflow)
 
     pr = sub.add_parser("probe", help="collect POSIX/Linux host telemetry into Body issue/reagent signals")
     pr.add_argument("--path", default="/")

@@ -1,0 +1,18 @@
+{
+  "name": "release-train",
+  "description": "Release verification, security audit, packaging check, production health, and maintenance",
+  "process": "graph",
+  "agents": [
+    {"role": "QA Engineer", "team_role": "tester", "goal": "Verify full suite and eval"},
+    {"role": "Security Auditor", "team_role": "auditor", "goal": "Audit release artifacts and secrets"},
+    {"role": "Release Manager", "team_role": "release_manager", "goal": "Cut release and changelog", "allow_delegation": true},
+    {"role": "SRE Operator", "team_role": "operator", "goal": "Verify production health and maintenance"}
+  ],
+  "steps": [
+    {"id": "test", "agent": "QA Engineer", "stage": "test", "description": "Run pytest and eval suite", "expected_output": "Green test matrix", "depends_on": []},
+    {"id": "audit", "agent": "Security Auditor", "stage": "audit", "description": "Audit dependencies and trust gates", "expected_output": "Zero security blockers", "depends_on": []},
+    {"id": "release", "agent": "Release Manager", "stage": "release", "description": "Verify wheel package-data and release tag", "expected_output": "Release ready", "depends_on": ["test", "audit"]},
+    {"id": "production", "agent": "SRE Operator", "stage": "production", "description": "Verify health probes and rollback", "expected_output": "Production healthy", "depends_on": ["release"]},
+    {"id": "maintain", "agent": "SRE Operator", "stage": "maintain", "description": "Record release episode in memory", "expected_output": "Memory updated", "depends_on": ["production"]}
+  ]
+}

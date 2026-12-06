@@ -1,0 +1,59 @@
+name: agentic-crew
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Run crew preset or declarative workflow"
+        required: true
+        type: choice
+        default: "crew"
+        options:
+          - crew
+          - workflow
+      name:
+        description: "Crew preset (engineering|release|incident) or workflow name (feature-delivery|release-train|incident-response)"
+        required: true
+        default: "engineering"
+      process:
+        description: "Crew process (sequential|hierarchical|graph)"
+        required: true
+        type: choice
+        default: "hierarchical"
+        options:
+          - sequential
+          - hierarchical
+          - graph
+      goal:
+        description: "Goal for the crew or workflow"
+        required: true
+        default: "verify, review, and audit bigBangEnv"
+
+permissions:
+  contents: read
+
+jobs:
+  run-agentic-crew:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Execute Crew or Workflow
+        run: |
+          if [ "${{ inputs.kind }}" = "workflow" ]; then
+            bigbang workflow run --name "${{ inputs.name }}" --goal "${{ inputs.goal }}" > crew-report.json
+          else
+            bigbang crew --preset "${{ inputs.name }}" --process "${{ inputs.process }}" --goal "${{ inputs.goal }}" > crew-report.json
+          fi
+      - name: Verify Test Gate
+        run: python -m pytest -q
+      - name: Upload Crew Report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agentic-crew-report
+          path: crew-report.json
