@@ -8,9 +8,11 @@ from .apps.caretaker import LABELS, LABEL_SCHEMA
 from .brains import Brain, BrainUnavailable
 from .cell import Cell, Context
 from .kernel import Kernel
+from .orchestration import SwarmCoordinator
 from .organs_tools import ToolOrganRegistry
 from .signal import Trust
 from .soul import Character
+from .tracing import SpanRecorder
 
 
 class AgentCell(Cell):
@@ -49,6 +51,8 @@ class AgentCell(Cell):
         self.max_tool_steps = max(1, int(max_tool_steps))
         self.allowed_labels = tuple(allowed_labels)
         self.forbidden_verbs = tuple(forbidden_verbs)
+        self.tracer = SpanRecorder(max_spans=64)
+        self.swarm = SwarmCoordinator(tracer=self.tracer)
         self.memory.update(
             thoughts=0,
             outages=0,
@@ -60,6 +64,9 @@ class AgentCell(Cell):
             agent_loops=0,
             tool_calls=0,
             tool_failures=0,
+            swarm_runs=0,
+            last_swarm=None,
+            trace_spans={},
             true_agent=True,
             last_trace=[],
         )
@@ -77,7 +84,48 @@ class AgentCell(Cell):
         self.memory["tool_calls"] = total_calls
         self.memory["tool_failures"] = total_failures
 
+    def run_swarm_graph(self, goal: str, mode: str = "full", max_debug_iterations: int = 2) -> dict[str, Any]:
+        """Execute an SDLC ExecutionGraph directly from this True Agent with span tracing."""
+        res = self.swarm.run_loop(goal=goal, mode=mode, max_debug_iterations=max_debug_iterations)
+        self.memory["swarm_runs"] = int(self.memory.get("swarm_runs", 0)) + 1
+        self.memory["last_swarm"] = res.get("graph")
+        self.memory["trace_spans"] = self.tracer.summary(limit=8)
+        return res
+
+    def run_crew(
+        self,
+        goal: str,
+        *,
+        preset: str = "engineering",
+        process: str = "sequential",
+        workflow_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Run an AgenticCrew or declarative workflow directly from this True Agent."""
+        if workflow_name:
+            from pathlib import Path
+            from .workflows import WorkflowRunner, load_workflow
+
+            spec = load_workflow(Path(".bigbang/workflows") / f"{workflow_name}.json")
+            res = WorkflowRunner(tracer=self.tracer).run(spec, goal=goal)
+        else:
+            from .crew import build_default_crew
+
+            crew = build_default_crew(goal=goal, preset=preset, process=process, tracer=self.tracer)
+            res = crew.kickoff(goal=goal)
+        self.memory["swarm_runs"] = int(self.memory.get("swarm_runs", 0)) + 1
+        self.memory["last_swarm"] = res.get("graph")
+        self.memory["trace_spans"] = self.tracer.summary(limit=8)
+        return res
+
     def _decide(self, ctx: Context, issue: dict[str, Any], hint: str | None = None) -> str:
+        with self.tracer.start_span(
+            "agent_cell.decide",
+            kind="agent",
+            attrs={"role": self.role, "issue_id": str(issue.get("id", ""))},
+        ):
+            return self._decide_inner(ctx, issue, hint=hint)
+
+    def _decide_inner(self, ctx: Context, issue: dict[str, Any], hint: str | None = None) -> str:
         tools = self._load_tools(ctx)
         steps_used = 0
         trace_steps: list[str] = []
@@ -171,6 +219,7 @@ class AgentCell(Cell):
             trace_steps.append("eyes:scan_environment")
 
         self.memory["last_trace"] = trace_steps
+        self.memory["trace_spans"] = self.tracer.summary(limit=8)
         self._save_tools(ctx, tools)
         return candidate
 
