@@ -38,6 +38,7 @@ from .research import run_research
 from .runtime import StateDir
 from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
+from .tracing import SpanRecorder
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
 from .worktree_coding import cleanup_worktree, commit_worktree_change, run_worktree_code
 from .world import (
@@ -1007,6 +1008,7 @@ class ObservatoryBackend:
         self._worktree_reports: list[dict[str, Any]] = []
         self.ops_queue = OperationsQueue()
         self._last_ops_diagnostic: dict[str, Any] | None = None
+        self.tracer = SpanRecorder(max_spans=120)
         mem_path = memory_db_path or os.environ.get("BIGBANG_MEMORY_DB") or ":memory:"
         self.memory = LongTermMemory(mem_path)
         self._hydrate_from_memory()
@@ -1514,6 +1516,7 @@ class ObservatoryBackend:
                 "postmortems": list(self.ops_queue.postmortems[-10:]),
                 "ops_diagnostic": self._last_ops_diagnostic,
                 "memory_stats": self.memory.stats(),
+                "trace_spans": self.tracer.summary(limit=15),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1967,7 +1970,7 @@ class ObservatoryBackend:
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
-            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search",
+            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search", "traces",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2311,7 +2314,8 @@ class ObservatoryBackend:
 
             candidate_root = Path(__file__).resolve().parents[2]
             root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
-            brief = run_research(question, root_dir=root_dir, role=role, memory=self.memory)
+            with self.tracer.start_span("pulse.research", kind="research", attrs={"role": role, "zone": zone}):
+                brief = run_research(question, root_dir=root_dir, role=role, memory=self.memory)
             stored_brief = {
                 "id": f"res-{tick}-{len(self._research_briefs) + 1}",
                 "tick": tick,
@@ -2364,7 +2368,8 @@ class ObservatoryBackend:
             root_dir = candidate_root if (candidate_root / "src" / "bigbang").exists() else Path.cwd()
 
             if cleaned_kind == "plan":
-                plan = create_plan(goal, root_dir=root_dir, role="planner", memory=self.memory)
+                with self.tracer.start_span("pulse.plan", kind="plan", attrs={"zone": zone}):
+                    plan = create_plan(goal, root_dir=root_dir, role="planner", memory=self.memory)
                 stored_plan = {
                     "id": f"plan-{tick}-{len(self._plan_briefs) + 1}",
                     "tick": tick,
@@ -2406,13 +2411,14 @@ class ObservatoryBackend:
                     )
                 if (root_dir / "README.md").is_file():
                     shutil.copy2(root_dir / "README.md", sb_root / "README.md")
-                code_res = run_plan_and_code(
-                    goal,
-                    workspace_dir=sb_root,
-                    apply=True,
-                    verify=True,
-                    rollback_on_fail=True,
-                )
+                with self.tracer.start_span("pulse.code", kind="code", attrs={"zone": zone}):
+                    code_res = run_plan_and_code(
+                        goal,
+                        workspace_dir=sb_root,
+                        apply=True,
+                        verify=True,
+                        rollback_on_fail=True,
+                    )
             stored_code = {
                 "id": f"code-{tick}-{len(self._code_reports) + 1}",
                 "tick": tick,
@@ -2686,6 +2692,18 @@ class ObservatoryBackend:
                 "acknowledgment": ack,
                 "spoken_reply": ack,
                 "world_tick": tick,
+            }
+
+        if cleaned_kind == "traces":
+            tsum = self.tracer.summary(limit=15)
+            ack = f"Recorded {tsum['total_spans']} execution span(s) (avg {tsum['avg_ms']} ms, errors={tsum['errors']})."
+            return {
+                "ok": True,
+                "kind": "traces",
+                "trace_spans": tsum,
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": 0,
             }
 
         if cleaned_kind == "memory_search":
