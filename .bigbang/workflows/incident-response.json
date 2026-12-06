@@ -1,0 +1,17 @@
+{
+  "name": "incident-response",
+  "description": "Autonomous triage, debug fix loop, regression test, and postmortem memory",
+  "process": "sequential",
+  "agents": [
+    {"role": "Lead Architect", "team_role": "architect", "goal": "Triage incident signals"},
+    {"role": "Incident Debugger", "team_role": "debugger", "goal": "Diagnose and patch fault"},
+    {"role": "QA Engineer", "team_role": "tester", "goal": "Verify regression coverage"},
+    {"role": "SRE Operator", "team_role": "operator", "goal": "Confirm recovery and log postmortem"}
+  ],
+  "steps": [
+    {"id": "triage", "agent": "Lead Architect", "stage": "research", "description": "Collect logs and trace spans", "expected_output": "Root cause brief"},
+    {"id": "debug", "agent": "Incident Debugger", "stage": "debug", "description": "Apply minimal reversible fix", "expected_output": "Fix applied"},
+    {"id": "test", "agent": "QA Engineer", "stage": "test", "description": "Run regression tests", "expected_output": "Regression green"},
+    {"id": "maintain", "agent": "SRE Operator", "stage": "maintain", "description": "Store postmortem in LongTermMemory", "expected_output": "Postmortem saved"}
+  ]
+}

@@ -40,6 +40,8 @@ from .signal import Trust
 from .soul import Anatomy, BeliefSystem, Character, Soul
 from .tracing import SpanRecorder
 from .orchestration import SwarmCoordinator
+from .crew import build_default_crew
+from .workflows import WorkflowRunner, list_workflows
 from .training import AGENTIC_TRAINING_PROBLEMS, run_training_epoch
 from .worktree_coding import cleanup_worktree, commit_worktree_change, run_worktree_code
 from .world import (
@@ -1011,6 +1013,8 @@ class ObservatoryBackend:
         self._last_ops_diagnostic: dict[str, Any] | None = None
         self.tracer = SpanRecorder(max_spans=120)
         self.swarm = SwarmCoordinator(tracer=self.tracer)
+        self.workflow_runner = WorkflowRunner(tracer=self.tracer)
+        self._last_crew_run: dict[str, Any] | None = None
         mem_path = memory_db_path or os.environ.get("BIGBANG_MEMORY_DB") or ":memory:"
         self.memory = LongTermMemory(mem_path)
         self._hydrate_from_memory()
@@ -1520,6 +1524,8 @@ class ObservatoryBackend:
                 "memory_stats": self.memory.stats(),
                 "trace_spans": self.tracer.summary(limit=15),
                 "swarm": self.swarm.summary(limit=5),
+                "crew": self._last_crew_run,
+                "workflows": self.workflow_runner.summary(),
                 "zones": zones_out,
                 "entities": entities_out,
                 "lands": places["lands"],
@@ -1973,7 +1979,7 @@ class ObservatoryBackend:
         allowed_kinds = (
             "curiosity", "incident", "competition", "reward", "punishment",
             "move", "door", "evolve", "train", "breed", "research", "plan", "code",
-            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search", "traces", "swarm",
+            "worktree_code", "ops_diagnose", "ops_propose", "ops_approve", "ops_reject", "memory_search", "traces", "swarm", "crew", "workflow",
         )
         if cleaned_kind not in allowed_kinds:
             raise ValueError(f"Spark kind must be one of {', '.join(allowed_kinds)}.")
@@ -2729,6 +2735,64 @@ class ObservatoryBackend:
                 "ok": bool(run.get("ok")),
                 "kind": "swarm",
                 "swarm": run,
+                "trace_spans": self.tracer.summary(limit=15),
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": 0,
+            }
+
+        if cleaned_kind == "crew":
+            raw_goal = cleaned_spark or "verify and review bigBangEnv"
+            preset = "engineering"
+            process = "hierarchical"
+            for prefix in ("engineering:", "release:", "incident:"):
+                if raw_goal.lower().startswith(prefix):
+                    preset = prefix[:-1]
+                    raw_goal = raw_goal[len(prefix):].strip() or raw_goal
+                    break
+            crew = build_default_crew(goal=raw_goal, preset=preset, process=process, tracer=self.tracer)
+            run = crew.kickoff(goal=raw_goal)
+            self._last_crew_run = run
+            nodes = run.get("graph", {}).get("nodes", [])
+            done_count = sum(1 for n in nodes if n.get("status") == "completed")
+            ack = f"AgenticCrew {preset} ({process}) completed {done_count}/{len(nodes)} task(s)."
+            return {
+                "ok": bool(run.get("ok")),
+                "kind": "crew",
+                "swarm": run,
+                "crew": run.get("crew", {}),
+                "trace_spans": self.tracer.summary(limit=15),
+                "acknowledgment": ack,
+                "spoken_reply": ack,
+                "world_tick": 0,
+            }
+
+        if cleaned_kind == "workflow":
+            specs = list_workflows()
+            if not specs:
+                return {
+                    "ok": False,
+                    "kind": "workflow",
+                    "acknowledgment": "No workflow specs found in .bigbang/workflows.",
+                    "spoken_reply": "No workflow specs found in .bigbang/workflows.",
+                    "world_tick": 0,
+                }
+            chosen = specs[0]
+            goal_text = cleaned_spark or chosen.description
+            for s in specs:
+                if cleaned_spark.lower().startswith(f"{s.name}:"):
+                    chosen = s
+                    goal_text = cleaned_spark[len(s.name) + 1:].strip() or s.description
+                    break
+            run = self.workflow_runner.run(chosen, goal=goal_text)
+            nodes = run.get("graph", {}).get("nodes", [])
+            done_count = sum(1 for n in nodes if n.get("status") == "completed")
+            ack = f"Workflow {chosen.name} completed {done_count}/{len(nodes)} step(s)."
+            return {
+                "ok": bool(run.get("ok")),
+                "kind": "workflow",
+                "swarm": run,
+                "workflow": run.get("workflow", {}),
                 "trace_spans": self.tracer.summary(limit=15),
                 "acknowledgment": ack,
                 "spoken_reply": ack,

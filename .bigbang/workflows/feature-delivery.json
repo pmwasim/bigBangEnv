@@ -1,0 +1,20 @@
+{
+  "name": "feature-delivery",
+  "description": "End-to-end feature delivery: research, plan, worktree code, test, parallel review & audit",
+  "process": "graph",
+  "agents": [
+    {"role": "Lead Architect", "team_role": "architect", "goal": "Research and design safe plan", "allow_delegation": true},
+    {"role": "Core Developer", "team_role": "developer", "goal": "Implement in isolated git worktree"},
+    {"role": "QA Engineer", "team_role": "tester", "goal": "Verify pytest and bigbang eval"},
+    {"role": "Code Reviewer", "team_role": "reviewer", "goal": "Review diff quality and coverage"},
+    {"role": "Security Auditor", "team_role": "auditor", "goal": "Verify trust and taint invariants"}
+  ],
+  "steps": [
+    {"id": "research", "agent": "Lead Architect", "stage": "research", "description": "Inspect codebase and constraints", "expected_output": "Grounded research brief", "depends_on": []},
+    {"id": "plan", "agent": "Lead Architect", "stage": "plan", "description": "Produce step-by-step plan", "expected_output": "Execution plan", "depends_on": ["research"]},
+    {"id": "develop", "agent": "Core Developer", "stage": "develop", "description": "Implement change in git worktree", "expected_output": "Verified diff", "depends_on": ["plan"]},
+    {"id": "test", "agent": "QA Engineer", "stage": "test", "description": "Run pytest and bigbang eval", "expected_output": "All tests pass", "depends_on": ["develop"]},
+    {"id": "review", "agent": "Code Reviewer", "stage": "review", "description": "Review diff quality", "expected_output": "Review approved", "depends_on": ["test"]},
+    {"id": "audit", "agent": "Security Auditor", "stage": "audit", "description": "Audit security and taint boundaries", "expected_output": "Audit passed", "depends_on": ["test"]}
+  ]
+}

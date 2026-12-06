@@ -3861,6 +3861,18 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Running end-to-end Swarm execution graph…",
     ripple: "#34d399",
   },
+  crew: {
+    placeholder: "Goal (optional prefix: engineering:, release:, incident:)…",
+    defaultText: () => "engineering: verify and review bigBangEnv",
+    progress: () => "Running hierarchical AgenticCrew…",
+    ripple: "#fbbf24",
+  },
+  workflow: {
+    placeholder: "Goal (optional prefix: feature-delivery:, release-train:, incident-response:)…",
+    defaultText: () => "feature-delivery: verify end-to-end pipeline",
+    progress: () => "Executing declarative agentic workflow…",
+    ripple: "#c084fc",
+  },
 };
 
 if (sparkKindEl) {
@@ -3947,8 +3959,8 @@ sparkForm.addEventListener("submit", async (ev) => {
         type: "traces",
         trace_spans: result.trace_spans || {},
       });
-    } else if (kind === "swarm") {
-      sparkFeedbackEl.textContent = result.acknowledgment || "Swarm graph completed.";
+    } else if (kind === "swarm" || kind === "crew" || kind === "workflow") {
+      sparkFeedbackEl.textContent = result.acknowledgment || "Execution graph completed.";
       openPlaceInspector({
         type: "swarm",
         swarm: result.swarm || {},
