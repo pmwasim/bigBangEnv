@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a bug in bigBangEnv kernel, Observatory, or CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Commands, inputs, or Observatory actions to reproduce.
+      placeholder: |
+        1. Run `bigbang ...`
+        2. Observe ...
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, and whether local Ollama/GPU is enabled.
+      placeholder: "Ubuntu 24.04 / Python 3.13 / Ollama qwen2.5-coder:7b"
