@@ -13,7 +13,7 @@ dependencies = []
 [project.optional-dependencies]
 claude = ["anthropic"]
 local = ["llama-cpp-python>=0.3"]
-dev = ["pytest>=8"]
+dev = ["pytest>=9.2.0"]
 
 [project.scripts]
 bigbang = "bigbang.cli:main"
