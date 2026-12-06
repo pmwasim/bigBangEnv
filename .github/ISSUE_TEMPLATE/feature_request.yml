@@ -1,0 +1,17 @@
+name: Feature or experiment
+description: Propose a new capability, organ, or Observatory feature
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: What capability or behavior should bigBangEnv gain?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Kernel/membrane impact, Observatory UI/API, or ADR notes.
