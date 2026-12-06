@@ -3231,6 +3231,33 @@ function openPlaceInspector(hit) {
     }
     placeChildrenEl.appendChild(listWrap);
     addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
+  } else if (hit.type === "swarm") {
+    const sw = hit.swarm || state.universe?.world?.swarm?.latest || {};
+    const graph = sw.graph || {};
+    const nodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+    placeEyebrowEl.textContent = "Swarm Execution Graph";
+    placeTitleEl.textContent = `Swarm (${graph.mode || "full"} · ${nodes.length} stages)`;
+    placeStoryEl.textContent = graph.goal || "End-to-end team orchestration graph across SDLC stages.";
+    const listWrap = document.createElement("div");
+    listWrap.className = "place-children-list";
+    if (!nodes.length) {
+      const empty = document.createElement("div");
+      empty.className = "inspector-empty";
+      empty.textContent = "No swarm runs yet. Choose Swarm Graph and click Send a Spark.";
+      listWrap.appendChild(empty);
+    } else {
+      nodes.forEach((n) => {
+        listWrap.appendChild(
+          makeChip(
+            `${n.stage} [${n.role}]`,
+            `${n.status} · ${n.duration_ms ?? 0}ms`,
+            () => {}
+          )
+        );
+      });
+    }
+    placeChildrenEl.appendChild(listWrap);
+    addPlaceActionBtn("Overview", "ghost-btn small-ghost", resetOverview);
   } else if (hit.type === "traces") {
     const tsum = hit.trace_spans || state.universe?.world?.trace_spans || {};
     const spans = Array.isArray(tsum.recent) ? tsum.recent : [];
@@ -3828,6 +3855,12 @@ const SPARK_KIND_CONFIG = {
     progress: () => "Collecting live execution span timings…",
     ripple: "#60d9f6",
   },
+  swarm: {
+    placeholder: "Goal (optional prefix: full:, debug:, release:, audit:)…",
+    defaultText: () => "full: verify and maintain bigBangEnv",
+    progress: () => "Running end-to-end Swarm execution graph…",
+    ripple: "#34d399",
+  },
 };
 
 if (sparkKindEl) {
@@ -3913,6 +3946,12 @@ sparkForm.addEventListener("submit", async (ev) => {
       openPlaceInspector({
         type: "traces",
         trace_spans: result.trace_spans || {},
+      });
+    } else if (kind === "swarm") {
+      sparkFeedbackEl.textContent = result.acknowledgment || "Swarm graph completed.";
+      openPlaceInspector({
+        type: "swarm",
+        swarm: result.swarm || {},
       });
     } else {
       sparkFeedbackEl.textContent =

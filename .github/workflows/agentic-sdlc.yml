@@ -1,0 +1,47 @@
+name: agentic-sdlc
+
+on:
+  workflow_dispatch:
+    inputs:
+      goal:
+        description: "Goal for the end-to-end SDLC agentic swarm"
+        required: true
+        default: "verify, audit, release, and maintain bigBangEnv"
+      mode:
+        description: "Execution graph mode"
+        required: true
+        type: choice
+        default: "full"
+        options:
+          - full
+          - debug
+          - release
+          - audit
+
+permissions:
+  contents: read
+
+jobs:
+  swarm-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Run Swarm Execution Graph
+        run: bigbang swarm --goal "${{ inputs.goal }}" --mode "${{ inputs.mode }}" > swarm-report.json
+      - name: Run Test & Evaluation Gate
+        run: |
+          python -m pytest -q
+          bigbang eval --out evaluation.md
+      - name: Upload Swarm & Eval Artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agentic-sdlc-report
+          path: |
+            swarm-report.json
+            evaluation.md
