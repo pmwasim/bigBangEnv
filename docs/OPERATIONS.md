@@ -75,11 +75,11 @@ The `living` brain uses what the host offers, cheapest first, reading secrets on
 Senses let the world in between wakes, read-only and at WORLD trust:
 
 ```bash
-bigbang senses github --home ./home --repo owner/name    # new open issues -> home/senses/issues/
+bigbang senses github --home ./home --repo owner/name    # new open issues and failed builds -> home/senses/issues/
 bigbang dreams import --home ./home --file answers.jsonl # apply {key, label, summary} lines
 ```
 
-On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore the home from the Actions cache, sense this repository, import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
+On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore the home from the Actions cache, sense this repository (open issues, newest first, and failed workflow runs as symptoms), import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
 
 ## Incident playbook
 

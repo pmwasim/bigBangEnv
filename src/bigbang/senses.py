@@ -9,6 +9,9 @@ The first sense is sight of a GitHub repository's open issues. It uses
 the public REST API with an optional read-only token, writes one file per
 issue it has not seen before (``senses/issues/<number>.json``), and never
 writes back to GitHub. Acting on the world stays a separate, later step.
+
+The second sense is pain: a failed workflow run in the same repository
+becomes a symptom the Body notices, under an id far above any issue number.
 """
 
 from __future__ import annotations
@@ -24,6 +27,10 @@ MAX_TITLE = 300
 MAX_BODY = 8000
 MAX_PAGES = 5
 PER_PAGE = 100
+RUNS_PER_LOOK = 30
+# Symptoms (failed runs) live above every plausible issue number and below 2**31.
+SYMPTOM_BASE = 1_500_000_000
+SYMPTOM_SPAN = 600_000_000
 
 Fetch = Callable[[str, dict], object]
 
@@ -34,18 +41,29 @@ def _http_json(url: str, headers: dict) -> object:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def github_issues(repo: str, token: str | None = None, *, fetch: Fetch | None = None,
-                  max_pages: int = MAX_PAGES) -> list[dict]:
-    """Open issues of ``owner/name``, oldest first, pull requests left out."""
+def _check_repo(repo: str) -> None:
     if repo.count("/") != 1 or not all(repo.split("/")):
         raise ValueError(f"repo must look like owner/name, got {repo!r}")
-    fetch = fetch or _http_json
+
+
+def _headers(token: str | None) -> dict:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "bigbang-senses"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def github_issues(repo: str, token: str | None = None, *, fetch: Fetch | None = None,
+                  max_pages: int = MAX_PAGES) -> list[dict]:
+    """Open issues of ``owner/name`` (newest pages read first), sorted by number."""
+    _check_repo(repo)
+    fetch = fetch or _http_json
+    headers = _headers(token)
     found: list[dict] = []
     for page in range(1, max_pages + 1):
-        url = (f"{API}/repos/{repo}/issues?state=open&sort=created&direction=asc"
+        # Newest first: new issues are always seen even when the backlog is longer
+        # than MAX_PAGES; older ones already in the home stay there.
+        url = (f"{API}/repos/{repo}/issues?state=open&sort=created&direction=desc"
                f"&per_page={PER_PAGE}&page={page}")
         items = fetch(url, headers)
         if not isinstance(items, list) or not items:
@@ -82,8 +100,47 @@ def deposit(home: str | os.PathLike, issues: Iterable[dict]) -> int:
     return new
 
 
+def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | None = None,
+                       limit: int = RUNS_PER_LOOK) -> list[dict]:
+    """Recent failed workflow runs as symptoms: ``{id, title, body}`` with a high id."""
+    _check_repo(repo)
+    fetch = fetch or _http_json
+    url = f"{API}/repos/{repo}/actions/runs?status=failure&per_page={limit}"
+    data = fetch(url, _headers(token))
+    runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
+    found: list[dict] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        run_id = run.get("id")
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
+            continue
+        name = str(run.get("name") or "workflow")
+        branch = str(run.get("head_branch") or "?")
+        sha = str(run.get("head_sha") or "")[:7]
+        commit = run.get("head_commit") if isinstance(run.get("head_commit"), dict) else {}
+        message = str(commit.get("message") or "").splitlines()[0:1]
+        found.append({
+            "id": SYMPTOM_BASE + run_id % SYMPTOM_SPAN,
+            "title": f"Build failed: {name} on {branch}"[:MAX_TITLE],
+            "body": (f"Workflow run {run.get('run_number')} of {name} failed at commit {sha}. "
+                     f"Commit: {message[0] if message else ''}")[:MAX_BODY],
+        })
+    found.sort(key=lambda symptom: symptom["id"])
+    return found
+
+
 def sense_github(home: str | os.PathLike, repo: str, token: str | None = None, *,
-                 fetch: Fetch | None = None) -> dict:
+                 fetch: Fetch | None = None, runs: bool = True) -> dict:
     """Look at the repository once and leave what is new in the home."""
     issues = github_issues(repo, token, fetch=fetch)
-    return {"repo": repo, "open_issues": len(issues), "new": deposit(home, issues)}
+    seen = {"repo": repo, "open_issues": len(issues), "new": deposit(home, issues)}
+    if runs:
+        try:
+            symptoms = github_failed_runs(repo, token, fetch=fetch)
+        except OSError as exc:  # a numb sense is not fatal; the issues were already seen
+            seen["failed_runs_error"] = str(exc)[:200]
+        else:
+            seen["failed_runs"] = len(symptoms)
+            seen["new"] += deposit(home, symptoms)
+    return seen

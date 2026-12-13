@@ -21,3 +21,8 @@ ADR-0033 gave the Body life across wakes and a brain that works in the cloud. Tw
 - Caches of the default branch can be read by workflows from pull requests, including forks. That is acceptable only because the home holds no secrets; any future secret must never be written into the home.
 - GitHub disables schedules in public repositories after 60 days without repository activity; a manual run re-enables it.
 - Acting on the world (labelling or closing real issues) is not part of this decision. The Body proposes in its own ledger only, until the owner grants more.
+
+## Addendum (2026-12-13): pain and newest first
+
+- Issues are read newest first, so a backlog longer than the page limit never hides new issues; older ones already in the home stay there.
+- A failed workflow run in the same repository is a second sense, pain: it becomes a symptom with an id in `[1.5e9, 2.1e9)`, far above any issue number, so it never collides with a real issue. Its text (workflow, branch, short commit, first line of the commit message) is WORLD input like any issue. If this sense fails, the issues already seen still count. The heartbeat token gains `actions: read` for it.

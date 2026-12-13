@@ -27,6 +27,7 @@ on:
 permissions:
   contents: read
   issues: read
+  actions: read
 
 concurrency:
   group: heartbeat
@@ -55,7 +56,7 @@ jobs:
           key: bigbang-home-${{ github.run_id }}
           restore-keys: bigbang-home-
 
-      - name: Sense (read open issues of this repository)
+      - name: Sense (read open issues and failed builds of this repository)
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
