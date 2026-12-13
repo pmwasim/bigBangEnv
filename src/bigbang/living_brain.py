@@ -215,8 +215,78 @@ def make_living_brain(
     return DreamingBrain(CascadeBrain(ladder), home)
 
 
+PROBE_TITLE = "App crashes with a traceback when I click save"
+PROBE_BODY = "Steps: open a file, edit it, click save. Traceback: KeyError 'name'."
+PROBE_LABELS = ("bug", "feature", "question", "docs", "spam", NEEDS_HUMAN)
+
+
+def _safe_error(exc: BaseException) -> str:
+    """Name what went wrong without echoing anything that could carry a key or an account id."""
+    if isinstance(exc, BrainBudgetExhausted):
+        return "spend limit reached"
+    root = exc.__cause__ or exc  # brains wrap the provider's error; its type and status say the most
+    status = getattr(root, "status_code", None) or getattr(getattr(root, "response", None), "status_code", None)
+    text = str(exc).lower()
+    if status is None:
+        for code in ("401", "403", "404", "429", "500", "502", "503"):
+            if code in text:
+                status = code
+                break
+    if "budget exhausted" in text:
+        return "monthly call cap reached"
+    return f"{type(root).__name__}" + (f" (HTTP {status})" if status else "")
+
+
+def check_brains(
+    home: str | Path,
+    env: Mapping[str, str] | None = None,
+    *,
+    claude_client: Any = None,
+    remote_factory: Callable[..., Any] | None = None,
+    month: Callable[[], str] | None = None,
+) -> dict[str, Any]:
+    """Ask every configured brain one small question, bypassing the answer cache.
+
+    Reports which answered and, for those that did not, a short safe reason. The
+    paid brain goes through its monthly cap and spend-limit sleep like any call,
+    so a check costs at most one cheapest-model request.
+    """
+    env = os.environ if env is None else env
+    month_fn = month or (lambda: time.strftime("%Y-%m", time.gmtime()))
+    living = make_living_brain(home, env, claude_client=claude_client, remote_factory=remote_factory, month=month)
+    rungs = []
+    for rung in living.inner.brains:
+        target = rung.inner if isinstance(rung, CachedBrain) and rung.inner is not None else rung
+        if isinstance(target, RuleBrain):
+            continue
+        name = getattr(target, "name", "brain")
+        try:
+            thought = target.classify(PROBE_TITLE, PROBE_BODY, PROBE_LABELS)
+            rungs.append({"brain": name, "answered": True, "label": thought.label})
+        except Exception as exc:  # noqa: BLE001 - a check reports, it never raises
+            rungs.append({"brain": name, "answered": False, "reason": _safe_error(exc)})
+    ledger = Path(home) / "budget" / f"claude-{month_fn()}.json"
+    calls = json.loads(ledger.read_text()).get("calls", 0) if ledger.exists() else 0
+    sleep_file = Path(home) / "budget" / "claude-sleep.json"
+    asleep = sleep_file.exists() and json.loads(sleep_file.read_text()).get("asleep_month") == month_fn()
+    return {
+        "configured": {
+            "cloudflare": bool(env.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and env.get("CLOUDFLARE_API_TOKEN", "").strip()),
+            "claude": bool(env.get("ANTHROPIC_API_KEY", "").strip()) or claude_client is not None,
+        },
+        "brains": rungs,
+        "claude_cap": {
+            "calls_this_month": calls,
+            "max_calls_per_month": int(env.get("BIGBANG_CLAUDE_MAX_CALLS", DEFAULT_CLAUDE_MAX_CALLS_PER_MONTH)),
+            "asleep_for_the_month": asleep,
+        },
+        "rules_always_answer": True,
+    }
+
+
 __all__ = [
     "DreamingBrain",
+    "check_brains",
     "MonthlySleep",
     "answer_dream",
     "dream_key",

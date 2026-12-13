@@ -150,3 +150,47 @@ def test_cli_dreams_list_and_answer(tmp_path, capsys):
     assert main(["dreams", "answer", "--home", str(tmp_path), "--key", key, "--label", "question"]) == 0
     capsys.readouterr()
     assert pending_dreams(tmp_path) == []
+
+
+def test_brains_check_reports_each_brain_without_secrets(tmp_path):
+    from bigbang.brains import Thought as _T
+    from bigbang.living_brain import check_brains
+
+    class _Workers:
+        name = "remote:workers"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def classify(self, title, body, labels):
+            return _T("bug", "crash", 1.0)
+
+    class _Refused(Exception):
+        status_code = 401
+
+    class _Messages:
+        def create(self, **kw):
+            raise _Refused("invalid x-api-key sk-ant-SECRET")
+
+    class _Client:
+        messages = _Messages()
+
+    env = {"CLOUDFLARE_ACCOUNT_ID": "acct123", "CLOUDFLARE_API_TOKEN": "cf-SECRET",
+           "ANTHROPIC_API_KEY": "sk-ant-SECRET"}
+    report = check_brains(tmp_path, env, claude_client=_Client(), remote_factory=_Workers, month=lambda: "2026-12")
+    assert report["configured"] == {"cloudflare": True, "claude": True}
+    by_name = {b["brain"]: b for b in report["brains"]}
+    assert by_name["remote:workers"] == {"brain": "remote:workers", "answered": True, "label": "bug"}
+    claude = next(b for b in report["brains"] if "claude" in b["brain"])
+    assert claude["answered"] is False and "401" in claude["reason"]
+    assert "SECRET" not in json.dumps(report) and "acct123" not in json.dumps(report)
+    assert report["claude_cap"]["calls_this_month"] == 1  # the check went through the cap
+    assert report["claude_cap"]["max_calls_per_month"] == 300
+
+
+def test_brains_check_cli_with_nothing_configured(tmp_path, capsys, monkeypatch):
+    for name in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert main(["brains", "check", "--home", str(tmp_path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["configured"] == {"cloudflare": False, "claude": False} and out["brains"] == []
