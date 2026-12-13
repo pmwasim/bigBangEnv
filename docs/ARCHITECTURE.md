@@ -59,6 +59,7 @@
 | Society outer Skin attestation, reputation & backpressure (`society.py`) | `Skin`, `WorldSociety`, `SensoryIngest` | `dropped` | `test_society.py` |
 | Bounded Genome evolution & live domain telemetry sensors (`evolution.py`, `sensors.py`) | `evolve_generation`, `collect_host_snapshot` | — | `test_evolution_and_sensors.py` |
 | Skin write gate: Observatory and SharedWorld writes need the write token off loopback; a public bind with no token refuses to start (`gate.py`) | `resolve_write_token`, `authorized` | HTTP 401 | `test_gate.py` |
+| Goal tension is felt: held work releases a `tension` gradient; a rested Body (fuel at least 30%) feels it as urgency and does not sleep on it, a tired one rests first (ADR-0035) | `Kernel._update_hormones`, `feel_tension`, `drain` | `tension` hormone | `test_goal_tension.py` |
 | Shared World space, topological Locality & ambient resources (`world.py`) | `SharedWorld`, `WorldClient`, `Zone` | `world_act`, `harvest` | `test_world.py` |
 | Nested Relative Worlds (`RelativeWorld`) & Organism Identity (`Soul`, `Character`, `BeliefSystem`) | `cell_world`, `organ_world`, `body_world`, `Soul` | — | `test_soul_and_relative_worlds.py` |
 | TTL decay | `step` | `expire` | `test_signals_expire_after_ttl` |

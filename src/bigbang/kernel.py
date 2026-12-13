@@ -122,6 +122,9 @@ class Kernel:
     """
 
     EMIT_COST = 1.0
+    # Goal tension: held work wakes a resting Body once it has this share of its fuel back.
+    WAKE_FUEL = 0.3
+    TENSION_TO_WAKE = 0.5
 
     def __init__(self) -> None:
         self.tick = 0
@@ -137,7 +140,8 @@ class Kernel:
         self.vetoed: dict[int, str] = {}
         self.guardians: dict[str, tuple[str, ...]] = {}
         self.gradients: dict[str, dict[str, float]] = {}
-        self.hormones: dict[str, float] = {"fuel": 1.0, "stress": 0.0, "urgency": 0.0, "idle": 0.0}
+        self.hormones: dict[str, float] = {"fuel": 1.0, "stress": 0.0, "urgency": 0.0, "idle": 0.0,
+                                           "tension": 0.0}
         self.operating_mode: str = "ALERT"
         self._cooldowns: dict[str, int] = {}
         self.ephemeral: dict[str, str] = {}  # child_name -> parent_stem_name
@@ -479,12 +483,22 @@ class Kernel:
         raw_stress = min(1.0, self._tick_stress * 0.25 + friction * 0.2 + total_entropy * 0.05)
         stress = round(max(0.0, min(1.0, 0.85 * self.hormones["stress"] + 0.15 * raw_stress)), 4)
 
-        raw_urgency = min(1.0, len(self.queue) / 20.0)
+        # Goal tension: work that cells hold but have not finished, felt through the
+        # "tension" gradient they release. It adds to urgency, and once the Body has
+        # rested enough fuel back it keeps the Body from sleeping on unfinished work.
+        # A tired Body (fuel below WAKE_FUEL) rests anyway: tension then neither
+        # raises urgency nor holds off sleep, so it cannot burn itself out.
+        tension = round(sum(self.gradients[comp].get("tension", 0.0) for comp in sorted(self.gradients)), 4)
+        rested = fuel >= self.WAKE_FUEL
+        felt = tension if rested else 0.0
+        raw_urgency = min(1.0, len(self.queue) / 20.0 + felt / 20.0)
         urgency = round(max(0.0, min(1.0, 0.7 * self.hormones["urgency"] + 0.3 * raw_urgency)), 4)
 
-        idle = 0.0 if (self._tick_activity or len(self.queue) > 0) else round(self.hormones["idle"] + 1.0, 1)
+        restless = rested and tension >= self.TENSION_TO_WAKE
+        busy = self._tick_activity or len(self.queue) > 0 or restless
+        idle = 0.0 if busy else round(self.hormones.get("idle", 0.0) + 1.0, 1)
 
-        self.hormones = {"fuel": fuel, "stress": stress, "urgency": urgency, "idle": idle}
+        self.hormones = {"fuel": fuel, "stress": stress, "urgency": urgency, "idle": idle, "tension": tension}
         self._tick_activity = False
         self._tick_stress = 0.0
 

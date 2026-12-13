@@ -236,6 +236,7 @@ class AgentCell(Cell):
             tools.recover_rest(0.08)
             self._save_tools(ctx, tools)
             self.memory["backlog"] = work
+            feel_tension(ctx, len(work))
             return
         backlog = []
         for issue, label in work:
@@ -254,6 +255,17 @@ class AgentCell(Cell):
                 backlog.append([issue, resolved])
         self.memory["backlog"] = backlog
         self.memory["max_backlog"] = max(self.memory["max_backlog"], len(backlog))
+        feel_tension(ctx, len(backlog))
 
 
-__all__ = ["AgentCell"]
+def feel_tension(ctx: Context, held: int) -> None:
+    """Release goal tension for work this cell holds; it fades on its own once the work is done."""
+    if held > 0:
+        ctx.emit_gradient("tension", TENSION_PER_ITEM * held)
+
+
+# A gradient decays by 0.8 each tick, so a steady release of 0.2 per held item
+# settles at about one unit of tension per item (capped at 10 per compartment).
+TENSION_PER_ITEM = 0.2
+
+__all__ = ["AgentCell", "feel_tension"]

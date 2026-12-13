@@ -62,6 +62,8 @@ def drain(cell: Cell, ctx: Context, fresh: list[Any], send: Any) -> None:
                 cell.memory["undeliverable"] = cell.memory.get("undeliverable", 0) + 1
     cell.memory["backlog"] = backlog
     cell.memory["max_backlog"] = max(cell.memory["max_backlog"], len(backlog))
+    if backlog:  # goal tension: held work is felt by the whole Body (see kernel._update_hormones)
+        ctx.emit_gradient("tension", 0.2 * len(backlog))
 
 
 class Perception(Cell):
