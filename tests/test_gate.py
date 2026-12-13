@@ -102,3 +102,12 @@ def test_observatory_pulse_needs_the_token():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_observatory_passes_its_explicit_token_to_world_writes():
+    from bigbang.observatory import ObservatoryBackend
+
+    backend = ObservatoryBackend(world_url="http://127.0.0.1:9", world_token="s3cret")
+    client = backend._world_client(1.0)
+    assert client.write_token == "s3cret" and client.timeout == 1.0
+    assert ObservatoryBackend(world_url="http://127.0.0.1:9")._world_client(1.0).write_token is None

@@ -438,7 +438,7 @@ def cmd_world(args: argparse.Namespace) -> int:
             srv.server_close()
         return 0
 
-    client = WorldClient(args.url)
+    client = WorldClient(args.url, write_token=getattr(args, "write_token", None))
     if args.action == "status":
         _print(client.summary())
     elif args.action == "spawn":
@@ -511,6 +511,7 @@ def cmd_observatory(args: argparse.Namespace) -> int:
         incus=args.incus,
         demo=args.demo,
         sim_interval=args.interval,
+        world_token=args.write_token,
     )
     backend.start_background_loop()
     srv = make_observatory_server(backend, host=args.host, port=args.port,
