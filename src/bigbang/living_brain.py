@@ -189,6 +189,7 @@ def make_living_brain(
             model=env.get("BIGBANG_WORKERS_AI_MODEL", DEFAULT_WORKERS_AI_MODEL),
             timeout=30.0,
             api_key=token,
+            classify_max_tokens=int(env.get("BIGBANG_WORKERS_AI_MAX_TOKENS", 1024)),
         )
         ladder.append(CachedBrain(workers, cache))
 
@@ -234,6 +235,9 @@ def _safe_error(exc: BaseException) -> str:
                 break
     if "budget exhausted" in text:
         return "monthly call cap reached"
+    if root is exc and isinstance(exc, BrainUnavailable) and not status:
+        # Raised by our own code (not wrapping a provider error): its wording is ours and safe.
+        return str(exc)[:120]
     return f"{type(root).__name__}" + (f" (HTTP {status})" if status else "")
 
 
@@ -265,15 +269,21 @@ def check_brains(
             rungs.append({"brain": name, "answered": True, "label": thought.label})
         except Exception as exc:  # noqa: BLE001 - a check reports, it never raises
             rungs.append({"brain": name, "answered": False, "reason": _safe_error(exc)})
+    configured = {
+        "cloudflare": bool(env.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and env.get("CLOUDFLARE_API_TOKEN", "").strip()),
+        "claude": bool(env.get("ANTHROPIC_API_KEY", "").strip()) or claude_client is not None,
+    }
+    present = {"cloudflare": any(r["brain"].startswith("remote:") for r in rungs),
+               "claude": any("claude" in r["brain"] for r in rungs)}
+    for which, on in configured.items():
+        if on and not present[which]:
+            rungs.append({"brain": which, "answered": False, "reason": "configured but not available on this host"})
     ledger = Path(home) / "budget" / f"claude-{month_fn()}.json"
     calls = json.loads(ledger.read_text()).get("calls", 0) if ledger.exists() else 0
     sleep_file = Path(home) / "budget" / "claude-sleep.json"
     asleep = sleep_file.exists() and json.loads(sleep_file.read_text()).get("asleep_month") == month_fn()
     return {
-        "configured": {
-            "cloudflare": bool(env.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and env.get("CLOUDFLARE_API_TOKEN", "").strip()),
-            "claude": bool(env.get("ANTHROPIC_API_KEY", "").strip()) or claude_client is not None,
-        },
+        "configured": configured,
         "brains": rungs,
         "claude_cap": {
             "calls_this_month": calls,

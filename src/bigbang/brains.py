@@ -412,10 +412,13 @@ class RemoteBrain:
         timeout: float = 15.0,
         units_per_1k_tokens: float = 0.5,
         api_key: str | None = None,
+        classify_max_tokens: int = 128,
     ) -> None:
         self.url = url.rstrip("/")
         self.model = model
         self.api_key = api_key
+        # Reasoning models spend tokens thinking before the JSON answer; give them room.
+        self.classify_max_tokens = int(classify_max_tokens)
         self.timeout = float(timeout)
         self.units_per_1k_tokens = float(units_per_1k_tokens)
         self.name = f"remote:{model}"
@@ -448,7 +451,10 @@ class RemoteBrain:
         try:
             with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 raw_resp = json.loads(resp.read().decode("utf-8"))
-            content = str(raw_resp["choices"][0]["message"]["content"])
+            content = raw_resp["choices"][0]["message"].get("content")
+            if not content:
+                raise BrainUnavailable("empty remote reply (the model may have used every token thinking)")
+            content = str(content)
             try:
                 data = json.loads(content)
             except json.JSONDecodeError:
@@ -476,7 +482,8 @@ class RemoteBrain:
                            f"<issue_body>{body[:MAX_BODY_CHARS]}</issue_body>",
             },
         ]
-        data, raw_resp = self._post_json_completion(messages, model=self.model, max_tokens=128)
+        data, raw_resp = self._post_json_completion(messages, model=self.model,
+                                                    max_tokens=self.classify_max_tokens)
         label = data.get("label")
         if label not in labels:
             raise BrainUnavailable(f"label {label!r} not allowed")

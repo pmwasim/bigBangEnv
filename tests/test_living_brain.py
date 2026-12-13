@@ -194,3 +194,38 @@ def test_brains_check_cli_with_nothing_configured(tmp_path, capsys, monkeypatch)
     assert main(["brains", "check", "--home", str(tmp_path)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["configured"] == {"cloudflare": False, "claude": False} and out["brains"] == []
+
+
+def test_brains_check_names_a_configured_brain_that_is_missing(tmp_path, monkeypatch):
+    import bigbang.living_brain as lb
+    from bigbang.living_brain import check_brains
+
+    def _no_sdk(*a, **k):
+        raise ImportError("anthropic not installed")
+
+    monkeypatch.setattr(lb, "ClaudeBrain", _no_sdk)
+    report = check_brains(tmp_path, {"ANTHROPIC_API_KEY": "sk-ant-SECRET"})
+    assert {"brain": "claude", "answered": False,
+            "reason": "configured but not available on this host"} in report["brains"]
+
+
+def test_remote_brain_reports_an_empty_reply_plainly(monkeypatch):
+    import io
+    import urllib.request
+
+    from bigbang.brains import RemoteBrain
+    from bigbang.living_brain import _safe_error
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    body = json.dumps({"choices": [{"message": {"content": None, "reasoning_content": "thinking..."}}]})
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: _Resp(body.encode()))
+    brain = RemoteBrain("https://example.invalid/ai", model="m", api_key="cf-SECRET", classify_max_tokens=1024)
+    with pytest.raises(BrainUnavailable) as err:
+        brain.classify("t", "b", LABELS)
+    assert "empty remote reply" in _safe_error(err.value)
