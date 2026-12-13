@@ -21,6 +21,10 @@ on:
       ticks:
         description: "ticks to live in this wake"
         default: "120"
+      check_brains:
+        description: "ask each configured brain one small question first (one cheapest-model call at most)"
+        type: boolean
+        default: false
   repository_dispatch:
     types: [heartbeat]
 
@@ -65,6 +69,15 @@ jobs:
       - name: Learn (apply answers to dreams, if any were committed)
         if: hashFiles('life/dream-answers.jsonl') != ''
         run: bigbang dreams import --home "$HOME_DIR" --file life/dream-answers.jsonl
+
+      - name: Check brains (asked for by hand; prints no secrets)
+        if: github.event.inputs.check_brains == 'true'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: bigbang brains check --home "$HOME_DIR"
 
       - name: Live
         env:

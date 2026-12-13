@@ -470,6 +470,16 @@ def cmd_life(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_brains(args: argparse.Namespace) -> int:
+    from .living_brain import check_brains
+
+    report = check_brains(args.home)
+    _print(report)
+    configured = [k for k, v in report["configured"].items() if v]
+    failed = [b for b in report["brains"] if not b["answered"] and not b["brain"].startswith("local")]
+    return 1 if (configured and failed) else 0
+
+
 def cmd_dreams(args: argparse.Namespace) -> int:
     from .living_brain import answer_dream, import_dream_answers, pending_dreams
 
@@ -736,6 +746,11 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--summary", help="one short sentence of reasoning")
     dr.add_argument("--file", help="JSON lines of {key, label, summary} to import (dreams import)")
     dr.set_defaults(func=cmd_dreams)
+
+    br = sub.add_parser("brains", help="ask each configured brain one small question (no secrets printed)")
+    br.add_argument("action", choices=["check"])
+    br.add_argument("--home", default="./home")
+    br.set_defaults(func=cmd_brains)
 
     se = sub.add_parser("senses", help="let the world into a Body's home (read-only)")
     se.add_argument("source", choices=["github"])
