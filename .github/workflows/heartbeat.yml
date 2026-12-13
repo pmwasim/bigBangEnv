@@ -99,11 +99,12 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Report to the dashboard (only when one is set up)
-        if: always() && vars.BIGBANG_DASHBOARD_URL != ''
+      - name: Report to the dashboard
+        if: always() && github.repository == 'pmwasim/bigBangEnv'
         continue-on-error: true
         env:
-          DASHBOARD_URL: ${{ vars.BIGBANG_DASHBOARD_URL }}
+          # The owner's dashboard (behind Cloudflare Access); a repository variable overrides it.
+          DASHBOARD_URL: ${{ vars.BIGBANG_DASHBOARD_URL || 'https://bigbang-life.pmwasim-account.workers.dev' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           bigbang life status --home "$HOME_DIR" > "$RUNNER_TEMP/status.json"
