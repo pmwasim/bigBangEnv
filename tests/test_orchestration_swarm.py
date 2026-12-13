@@ -78,3 +78,15 @@ def test_cli_swarm_command(capsys) -> None:
     out = capsys.readouterr().out
     assert '"ok": true' in out
     assert '"mode": "release"' in out
+
+
+def test_stages_without_a_worker_are_labelled_simulated_not_done():
+    coord = SwarmCoordinator(handlers={"test": lambda node, graph, board: {"ok": True, "summary": "ran 3 tests"}})
+    res = coord.run_loop(goal="honest swarm", mode="debug")
+    assert res["ok"] is True
+    assert res["stages_real"] == ["test"]
+    assert sorted(res["stages_simulated"]) == ["debug", "research", "review"]
+    research = res["graph"]["nodes"]["research"] if isinstance(res["graph"]["nodes"], dict) else next(
+        n for n in res["graph"]["nodes"] if n["node_id"] == "research")
+    assert research["output"]["simulated"] is True
+    assert "nothing was done" in research["output"]["summary"]

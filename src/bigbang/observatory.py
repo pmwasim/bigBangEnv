@@ -2733,10 +2733,12 @@ class ObservatoryBackend:
             run = self.swarm.run_loop(goal=raw_goal, mode=mode)
             graph = run.get("graph", {})
             nodes = graph.get("nodes", [])
-            done_count = sum(1 for n in nodes if n.get("status") == "completed")
+            real_count = len(run.get("stages_real", []))
+            simulated_count = len(run.get("stages_simulated", []))
             ack = (
                 f"Swarm {mode} graph ({graph.get('graph_id')}) finished: "
-                f"{done_count}/{len(nodes)} stages completed (debug_cycles={run.get('debug_cycles', 0)})."
+                f"{real_count}/{len(nodes)} stages did real work, {simulated_count} simulated with no worker "
+                f"(debug_cycles={run.get('debug_cycles', 0)})."
             )
             return {
                 "ok": bool(run.get("ok")),
