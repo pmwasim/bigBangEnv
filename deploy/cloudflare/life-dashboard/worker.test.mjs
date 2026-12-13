@@ -32,6 +32,8 @@ for (const [bad, why] of [
   [{ repository: "someone/else" }, "repository"],
   [{ ref: "refs/heads/feature" }, "branch"],
   [{ workflow_ref: "pmwasim/bigBangEnv/.github/workflows/ci.yml@refs/heads/main" }, "workflow"],
+  [{ workflow_ref: "pmwasim/bigBangEnv/.github/workflows/heartbeat.yml-other.yml@refs/heads/main" }, "workflow"],
+  [{ workflow_ref: "pmwasim/bigBangEnv/.github/workflows/heartbeat.yml@refs/heads/feature" }, "workflow"],
   [{ aud: "other" }, "audience"],
   [{ exp: now - 1 }, "expired"],
   [{ iss: "https://evil.example" }, "issuer"],

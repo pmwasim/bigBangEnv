@@ -49,7 +49,8 @@ export async function verifyGithubOidc(token, env, nowSeconds, fetchJwks) {
     [typeof claims.exp === "number" && claims.exp > nowSeconds, "expired"],
     [String(claims.repository || "").toLowerCase() === repo && repo !== "", "repository"],
     [claims.ref === "refs/heads/main", "branch"],
-    [String(claims.workflow_ref || "").toLowerCase().startsWith(`${repo}/.github/workflows/heartbeat.yml@`), "workflow"],
+    // Exact match: the heartbeat workflow file on main, nothing else (only the owner/repo part is case-folded).
+    [String(claims.workflow_ref || "").toLowerCase() === `${repo}/.github/workflows/heartbeat.yml@refs/heads/main`, "workflow"],
   ];
   for (const [pass, name] of checks) if (!pass) throw new Error(`claim rejected: ${name}`);
   return claims;
