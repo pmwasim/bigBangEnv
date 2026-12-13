@@ -232,23 +232,14 @@ StageHandler = Callable[[GraphNode, ExecutionGraph, SwarmBoard], Dict[str, Any]]
 
 
 def _default_stage_handler(node: GraphNode, graph: ExecutionGraph, board: SwarmBoard) -> Dict[str, Any]:
-    """Deterministic built-in stage handler when no external handler overrides a stage."""
+    """Placeholder for a stage with no worker attached: it passes the graph along but claims no work.
+
+    The stage is marked ``simulated`` so reports, traces and the board never present it
+    as research, tests or an audit that actually ran (honest labelling, ADR-0036).
+    """
     goal = graph.goal or "maintain bigBangEnv runtime"
-    summary_by_stage = {
-        "research": f"Gathered codebase context and constraints for: {goal}",
-        "plan": f"Produced dependency-ordered execution plan for: {goal}",
-        "develop": f"Prepared isolated worktree implementation slice for: {goal}",
-        "test": f"Verified unit tests and evaluation invariants for: {goal}",
-        "review": f"Reviewed diff quality, scope, and regression coverage for: {goal}",
-        "audit": f"Audited trust boundaries, taint safety, and secrets hygiene for: {goal}",
-        "debug": f"Diagnosed failure and applied bounded fix iteration for: {goal}",
-        "release": f"Validated release readiness, changelog, and packaging for: {goal}",
-        "production": f"Verified production health probes and rollback readiness for: {goal}",
-        "manage": f"Updated project governance, status ledger, and metrics for: {goal}",
-        "maintain": f"Scheduled maintenance, memory compaction, and drift checks for: {goal}",
-    }
-    summary = summary_by_stage.get(node.stage, f"Executed stage {node.stage} for: {goal}")
-    return {"ok": True, "stage": node.stage, "role": node.role, "summary": summary}
+    summary = f"Simulated {node.stage} (no worker attached; nothing was done) for: {goal}"
+    return {"ok": True, "stage": node.stage, "role": node.role, "summary": summary, "simulated": True}
 
 
 class SwarmCoordinator:
@@ -363,8 +354,15 @@ class SwarmCoordinator:
                     break
 
         all_ok = all(n.status == "completed" for n in active_graph.nodes.values())
+        simulated = sorted(
+            nid for nid, n in active_graph.nodes.items()
+            if n.status == "completed" and isinstance(n.output, dict) and n.output.get("simulated")
+        )
+        real = sorted(nid for nid, n in active_graph.nodes.items() if n.status == "completed" and nid not in simulated)
         summary = {
             "ok": all_ok,
+            "stages_real": real,
+            "stages_simulated": simulated,
             "graph": active_graph.to_dict(),
             "debug_cycles": debug_cycles,
             "roles": list(TEAM_ROLES),
