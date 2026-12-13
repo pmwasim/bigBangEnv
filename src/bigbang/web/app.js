@@ -3268,10 +3268,13 @@ function openPlaceInspector(hit) {
       listWrap.appendChild(empty);
     } else {
       nodes.forEach((n) => {
+        // ADR-0036: a stage with no worker finishes but did nothing; never show it as plain "completed".
+        const simulated = n.status === "completed" && n.output && n.output.simulated;
+        const statusText = simulated ? "simulated (nothing done)" : n.status;
         listWrap.appendChild(
           makeChip(
             `${n.stage} [${n.role}]`,
-            `${n.status} · ${n.duration_ms ?? 0}ms`,
+            `${statusText} · ${n.duration_ms ?? 0}ms`,
             () => {}
           )
         );
