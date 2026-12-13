@@ -19,6 +19,10 @@ class BrainUnavailable(RuntimeError):
     """The brain could not produce an answer (outage, refusal, bad output)."""
 
 
+class BrainBudgetExhausted(BrainUnavailable):
+    """The brain's paid budget is spent (e.g. an account's monthly cap). Stop asking until it renews."""
+
+
 @dataclass(frozen=True)
 class Thought:
     label: str
@@ -105,16 +109,28 @@ class ClaudeBrain:
             f"<issue_title>{title}</issue_title>\n<issue_body>{body}</issue_body>"
         )
         try:
-            response = self.client.beta.messages.create(
-                model=self.model,
-                max_tokens=self.max_tokens,
-                system=SYSTEM_PROMPT,
-                output_config={"effort": self.effort},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                messages=[{"role": "user", "content": prompt}],
-            )
+            if self.model.startswith("claude-haiku"):
+                # Haiku has no server-side refusal fallback; a plain request at low effort.
+                response = self.client.messages.create(
+                    model=self.model,
+                    max_tokens=self.max_tokens,
+                    system=SYSTEM_PROMPT,
+                    output_config={"effort": self.effort},
+                    messages=[{"role": "user", "content": prompt}],
+                )
+            else:
+                response = self.client.beta.messages.create(
+                    model=self.model,
+                    max_tokens=self.max_tokens,
+                    system=SYSTEM_PROMPT,
+                    output_config={"effort": self.effort},
+                    betas=["server-side-fallback-2026-07-01"],
+                    fallbacks="default",
+                    messages=[{"role": "user", "content": prompt}],
+                )
         except Exception as exc:  # noqa: BLE001 - any API failure means "brain unavailable"
+            if getattr(exc, "status_code", None) == 402 or getattr(exc, "type", None) == "billing_error":
+                raise BrainBudgetExhausted(f"{type(exc).__name__}: billing limit reached") from exc
             raise BrainUnavailable(f"{type(exc).__name__}: {exc}") from exc
 
         usage = response.usage
@@ -395,9 +411,11 @@ class RemoteBrain:
         model: str = "qwen2.5:1.5b",
         timeout: float = 15.0,
         units_per_1k_tokens: float = 0.5,
+        api_key: str | None = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.model = model
+        self.api_key = api_key
         self.timeout = float(timeout)
         self.units_per_1k_tokens = float(units_per_1k_tokens)
         self.name = f"remote:{model}"
@@ -423,7 +441,8 @@ class RemoteBrain:
         req = urllib.request.Request(
             f"{self.url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json",
+                     **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})},
             method="POST",
         )
         try:

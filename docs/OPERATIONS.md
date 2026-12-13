@@ -58,6 +58,20 @@ bigbang run --state S --issues I --brain free --ticks 100
 
 Answers from `free` and `cascade` are recorded in `S/answers.jsonl` and never asked twice. Claude spending is recorded in `S/claude-spend.json`; the cap holds across restarts. `--model qwen2.5-0.5b` picks the smaller, faster, less accurate model.
 
+## Life across wakes (the True Agent's heartbeat)
+
+A Body can live in short wakes on any host that holds its home directory:
+
+```bash
+bigbang life wake --home ./home --ticks 60 --brain living --host my-laptop   # first wake = birth
+bigbang life status --home ./home                                            # age, wakes, issues, leaner?
+bigbang dreams list --home ./home                                            # questions it could not settle
+bigbang dreams answer --home ./home --key <key> --label bug --summary "..."  # remembered next wake
+touch ./home/HALT                                                            # stops every future wake
+```
+
+The `living` brain uses what the host offers, cheapest first, reading secrets only from the environment: `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (Workers AI, free daily allowance), the local model if pulled, `ANTHROPIC_API_KEY` (Claude Haiku, capped by `BIGBANG_CLAUDE_MAX_CALLS` per month and asleep for the month once the account's spend limit is reached), then reflex rules. See ADR-0033.
+
 ## Incident playbook
 
 | Symptom (`status` / `trace`) | Meaning | Action |
