@@ -31,7 +31,15 @@ def test_first_wake_is_birth_and_later_wakes_resume_the_same_organism(tmp_path):
     s = life.summary(home)
     assert s["wakes_lived"] == 2
     assert s["issues_handled"] == 2
+    assert s["issues_read"] == 2  # what the page shows: read from GitHub
+    assert s["issues_sorted"] == 2  # and sorted in its own notes only
     assert s["born_at"] == "2026-12-13T00:00:00Z"
+
+
+def test_lifetime_counts_survive_a_rebirth():
+    v = lambda ident, gen, seen: {"vitals": {"identity": ident, "generation": gen, "issues_seen": seen}}
+    lived = [v("a", 1, 3), v("a", 1, 5), v("b", 1, 2), v("b", 1, 2)]
+    assert life._lifetime(lived, "issues_seen") == 7  # 3 + 2 more, then a new Body counts 2 again
 
 
 def test_wakes_are_deterministic_across_homes(tmp_path):

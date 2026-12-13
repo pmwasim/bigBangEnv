@@ -6,14 +6,21 @@
 //               configured repository is accepted.
 // GET  /        A plain, dark page: is it alive, how old, what it did, is it leaner.
 // GET  /api/latest  The same data as JSON.
+// POST /ingest/home  The heartbeat backs up its home (a gzipped tar of its memory)
+//                    after each wake, with the same signed-run check (ADR-0038).
+// GET  /ingest/home  The heartbeat fetches that backup when GitHub's cache has
+//                    forgotten the home. Same check; nobody else can read it.
 //
-// Storage: one KV namespace bound as LIFE ("latest" plus a short history).
-// Privacy: put Cloudflare Access in front of this Worker to make the page private.
+// Storage: one KV namespace bound as LIFE ("latest", a short history, and the
+// home backup "home" with the one before it kept as "home_prev").
+// Privacy: Cloudflare Access locks the page; /ingest (and /ingest/home under it)
+// bypasses Access because the Worker checks the GitHub OIDC token itself.
 
 const ISSUER = "https://token.actions.githubusercontent.com";
 const AUDIENCE = "bigbang-life";
 const MAX_BODY = 64 * 1024;
 const HISTORY = 120;
+const MAX_HOME = 5 * 1024 * 1024;
 
 function b64urlToBytes(s) {
   const pad = "=".repeat((4 - (s.length % 4)) % 4);
@@ -59,7 +66,7 @@ export async function verifyGithubOidc(token, env, nowSeconds, fetchJwks) {
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function page(latest) {
+function page(latest, backup) {
   if (!latest) {
     return `<!doctype html><meta charset="utf-8"><title>bigBangEnv life</title>
 <style>body{background:#0f1115;color:#e6e6e6;font:16px system-ui;margin:3rem}</style>
@@ -90,11 +97,14 @@ ${card("Stage", s.stage || v.stage || "-")}
 ${card("Generation", s.generation ?? v.generation ?? "-")}
 ${card("Wakes lived", s.wakes_lived ?? "-")}
 ${card("Age (ticks)", s.age_ticks ?? v.age_ticks ?? "-")}
-${card("Issues handled", s.issues_handled ?? "-")}
+${card("Issues read", s.issues_read ?? "-")}
+${card("Issues sorted in its own notes", s.issues_sorted ?? "-")}
 ${card("Wakes leaner?", leaner)}
+${card("Memory backup", backup ? `${backup.at} UTC` : "none yet")}
 </div>
+<p class="muted">It only reads GitHub. Sorting happens in its own notes; nothing on GitHub is changed.</p>
 <h2>Day by day</h2>
-<table><tr><th>Day (UTC)</th><th>Wakes</th><th>Issues</th><th>Brain calls / issue</th><th>Energy / issue</th></tr>${rows}</table>
+<table><tr><th>Day (UTC)</th><th>Wakes</th><th>Issues sorted</th><th>Brain calls / issue</th><th>Energy / issue</th></tr>${rows}</table>
 <p class="muted">Soul ${esc(s.soul_id || v.soul_id || "-")}. Born ${esc(s.born_at || "-")}.</p>`;
 }
 
@@ -104,16 +114,40 @@ async function githubJwks() {
   return res.json();
 }
 
-export default {
-  async fetch(request, env) {
+async function signedRun(request, env, opts) {
+  const auth = request.headers.get("Authorization") || "";
+  try {
+    return await verifyGithubOidc(auth.replace(/^Bearer\s+/i, ""), env, opts.now(), opts.jwks);
+  } catch {
+    return null;
+  }
+}
+
+export async function handle(request, env, opts) {
     const url = new URL(request.url);
-    if (request.method === "POST" && url.pathname === "/ingest") {
-      const auth = request.headers.get("Authorization") || "";
-      try {
-        await verifyGithubOidc(auth.replace(/^Bearer\s+/i, ""), env, Math.floor(Date.now() / 1000), githubJwks);
-      } catch (err) {
-        return new Response("forbidden", { status: 403 });
+    if (url.pathname === "/ingest/home" && (request.method === "POST" || request.method === "GET")) {
+      const claims = await signedRun(request, env, opts);
+      if (!claims) return new Response("forbidden", { status: 403 });
+      if (request.method === "GET") {
+        const bytes = await env.LIFE.get("home", "arrayBuffer");
+        if (!bytes) return new Response("no backup yet", { status: 404 });
+        return new Response(bytes, { headers: { "content-type": "application/gzip", "cache-control": "no-store" } });
       }
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength === 0) return new Response("empty", { status: 400 });
+      if (bytes.byteLength > MAX_HOME) return new Response("too large", { status: 413 });
+      const gz = new Uint8Array(bytes.slice(0, 2));
+      if (gz[0] !== 0x1f || gz[1] !== 0x8b) return new Response("not gzip", { status: 400 });
+      const previous = await env.LIFE.get("home", "arrayBuffer");
+      if (previous) await env.LIFE.put("home_prev", previous);
+      await env.LIFE.put("home", bytes);
+      const meta = { at: new Date(opts.now() * 1000).toISOString().slice(0, 19), bytes: bytes.byteLength,
+        run_id: claims.run_id ?? null };
+      await env.LIFE.put("home_meta", JSON.stringify(meta));
+      return new Response("ok");
+    }
+    if (request.method === "POST" && url.pathname === "/ingest") {
+      if (!(await signedRun(request, env, opts))) return new Response("forbidden", { status: 403 });
       const text = await request.text();
       if (text.length > MAX_BODY) return new Response("too large", { status: 413 });
       let body;
@@ -121,7 +155,7 @@ export default {
       const entry = { ...body, received_at: new Date().toISOString().slice(0, 19) };
       const history = JSON.parse((await env.LIFE.get("history")) || "[]");
       history.push({ at: entry.received_at, status: { leaner: body.status && body.status.leaner,
-        issues_handled: body.status && body.status.issues_handled } });
+        issues_sorted: body.status && body.status.issues_sorted } });
       await env.LIFE.put("latest", JSON.stringify(entry));
       await env.LIFE.put("history", JSON.stringify(history.slice(-HISTORY)));
       return new Response("ok");
@@ -133,11 +167,17 @@ export default {
     }
     if (request.method === "GET" && url.pathname === "/") {
       const latest = JSON.parse((await env.LIFE.get("latest")) || "null");
-      return new Response(page(latest), {
+      const backup = JSON.parse((await env.LIFE.get("home_meta")) || "null");
+      return new Response(page(latest, backup), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" },
       });
     }
     return new Response("not found", { status: 404 });
+}
+
+export default {
+  fetch(request, env) {
+    return handle(request, env, { now: () => Math.floor(Date.now() / 1000), jwks: githubJwks });
   },
 };

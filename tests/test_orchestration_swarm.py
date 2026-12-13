@@ -9,7 +9,9 @@ from bigbang.orchestration import (
     GraphNode,
     SwarmCoordinator,
     TEAM_ROLES,
+    NESTED_GUARD,
     build_sdlc_graph,
+    make_test_stage_handler,
 )
 
 
@@ -90,3 +92,38 @@ def test_stages_without_a_worker_are_labelled_simulated_not_done():
         n for n in res["graph"]["nodes"] if n["node_id"] == "research")
     assert research["output"]["simulated"] is True
     assert "nothing was done" in research["output"]["summary"]
+
+
+def _suite(tmp_path, body):
+    (tmp_path / "test_tiny.py").write_text(body)
+    return make_test_stage_handler(str(tmp_path), timeout=120)
+
+
+def test_test_stage_really_runs_the_suite_and_reports_its_count(tmp_path, monkeypatch):
+    monkeypatch.delenv(NESTED_GUARD, raising=False)
+    coord = SwarmCoordinator(handlers={"test": _suite(tmp_path, "def test_a():\n    assert True\n\ndef test_b():\n    assert 1\n")})
+    res = coord.run_loop(goal="real test stage", mode="release")
+    assert res["ok"] is True
+    assert "test" in res["stages_real"] and "test" not in res["stages_simulated"]
+    test = next(n for n in (res["graph"]["nodes"].values() if isinstance(res["graph"]["nodes"], dict)
+                            else res["graph"]["nodes"]) if n["node_id"] == "test")
+    assert test["output"]["exit_code"] == 0
+    assert "2 passed" in test["output"]["summary"]
+
+
+def test_a_failing_suite_fails_the_test_stage_and_blocks_release(tmp_path, monkeypatch):
+    monkeypatch.delenv(NESTED_GUARD, raising=False)
+    coord = SwarmCoordinator(handlers={"test": _suite(tmp_path, "def test_bad():\n    assert False\n")})
+    res = coord.run_loop(goal="real test stage", mode="release", max_debug_iterations=0)
+    assert res["ok"] is False
+    nodes = res["graph"]["nodes"]
+    nodes = nodes if isinstance(nodes, dict) else {n["node_id"]: n for n in nodes}
+    assert nodes["test"]["status"] == "failed" and "1 failed" in nodes["test"]["error"]
+    assert nodes["release"]["status"] == "blocked"
+
+
+def test_test_stage_refuses_to_run_inside_itself(tmp_path, monkeypatch):
+    monkeypatch.setenv(NESTED_GUARD, "1")
+    handler = _suite(tmp_path, "def test_a():\n    assert True\n")
+    out = handler(GraphNode(node_id="test", stage="test", role="tester"), ExecutionGraph(goal="g"), None)
+    assert out["ok"] is False and "already inside" in out["error"]

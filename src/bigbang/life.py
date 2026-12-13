@@ -67,6 +67,7 @@ def _vitals(rep: dict[str, Any]) -> dict[str, Any]:
         "brain_calls": int(cortex.get("thoughts", 0)),
         "brain_outages": int(cortex.get("outages", 0)),
         "reflex_hits": int(rep.get("reflex_hits", 0)) + int(rep.get("compiled_reflex_hits", 0)),
+        "issues_seen": int(rep.get("issues_seen", 0)),
         "issues_labelled": int(rep.get("issues_labelled", 0)),
         "issues_closed": int(rep.get("issues_closed", 0)),
         "work_energy": float(rep.get("work_energy", 0.0)),
@@ -181,10 +182,27 @@ def summary(home: str | Path) -> dict[str, Any]:
         "stage": last.get("stage"),
         "operating_mode": last.get("operating_mode"),
         "issues_handled": sum(w["this_wake"]["issues_handled"] for w in lived),
+        # What really happened, for the life page: issues it read from GitHub, and how many it
+        # sorted (labelled) in its own notes. It never writes to GitHub.
+        "issues_read": _lifetime(lived, "issues_seen"),
+        "issues_sorted": _lifetime(lived, "issues_labelled"),
         "brain_calls_per_issue_first": per_issue[0] if per_issue else None,
         "brain_calls_per_issue_last": per_issue[-1] if per_issue else None,
         **leaner_by_day(lived, baseline=journal.get("baseline")),
     }
+
+
+def _lifetime(lived: list[dict[str, Any]], key: str) -> int:
+    """Sum a per-Body counter over a whole life, across rebirths (a counter restarts with a new Body)."""
+    total, prev = 0, None
+    for w in lived:
+        v = w["vitals"]
+        now = int(v.get(key, 0) or 0)
+        same = prev is not None and prev.get("identity") == v.get("identity") and prev.get("generation") == v.get("generation")
+        before = int(prev.get(key, 0) or 0) if same else 0
+        total += now - before if now >= before else now
+        prev = v
+    return total
 
 
 def leaner_by_day(lived: list[dict[str, Any]], *, baseline: dict[str, Any] | None = None) -> dict[str, Any]:
