@@ -64,7 +64,7 @@ A Body can live in short wakes on any host that holds its home directory:
 
 ```bash
 bigbang life wake --home ./home --ticks 60 --brain living --host my-laptop   # first wake = birth
-bigbang life status --home ./home                                            # age, wakes, issues, leaner?
+bigbang life status --home ./home                                            # age, wakes, per-day cost, leaner?
 bigbang dreams list --home ./home                                            # questions it could not settle
 bigbang dreams answer --home ./home --key <key> --label bug --summary "..."  # remembered next wake
 touch ./home/HALT                                                            # stops every future wake
@@ -80,6 +80,8 @@ bigbang dreams import --home ./home --file answers.jsonl # apply {key, label, su
 ```
 
 On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore the home from the Actions cache, sense this repository (open issues, newest first, and failed workflow runs as symptoms), import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
+
+`life status` groups wakes by UTC day (brain calls and energy per issue handled) and sets `leaner` to true once the latest working day costs less per issue than the first. The heartbeat writes it to each run's summary page.
 
 ## Incident playbook
 
