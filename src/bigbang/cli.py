@@ -449,6 +449,38 @@ def cmd_world(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_life(args: argparse.Namespace) -> int:
+    from . import life
+    from .brains import make_brain
+
+    if args.action == "status":
+        _print(life.summary(args.home))
+        return 0
+    if args.brain == "living":
+        from .living_brain import make_living_brain
+
+        brain = make_living_brain(args.home)
+    else:
+        options: dict[str, Any] = {}
+        if args.brain in ("free", "cascade"):
+            options["cache"] = str(Path(args.home) / "answers.jsonl")
+        brain = make_brain(args.brain, **options)
+    _print(life.wake(args.home, ticks=args.ticks, role=args.role, brain=brain, host=args.host))
+    return 0
+
+
+def cmd_dreams(args: argparse.Namespace) -> int:
+    from .living_brain import answer_dream, pending_dreams
+
+    if args.action == "list":
+        _print({"pending": pending_dreams(args.home)})
+        return 0
+    if not args.key or not args.label:
+        print("dreams answer needs --key and --label", file=sys.stderr)
+        return 2
+    _print(answer_dream(args.home, args.key, args.label, args.summary or ""))
+    return 0
+
 def cmd_observatory(args: argparse.Namespace) -> int:
     import signal
     import threading
@@ -666,6 +698,24 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--insecure-open-door", action="store_true",
                      help="allow unauthenticated writes on a non-loopback bind (trusted lab only)")
     wd.set_defaults(func=cmd_world)
+
+    lf = sub.add_parser("life", help="wake a Body from its home, let it live a burst, save it (heartbeat)")
+    lf.add_argument("action", choices=["wake", "status"])
+    lf.add_argument("--home", default="./home", help="the organism's home directory (its Matter between wakes)")
+    lf.add_argument("--ticks", type=int, default=60, help="ticks to live in this wake")
+    lf.add_argument("--role", default="general", help="role at birth (ignored when the organism already exists)")
+    lf.add_argument("--brain", default="rule", choices=["rule", "offline", "local", "free", "cascade", "living"],
+                    help="brain for this wake (living: Workers AI, local model, capped Claude, dreams)")
+    lf.add_argument("--host", default="local", help="name of the host this wake runs on (journal only)")
+    lf.set_defaults(func=cmd_life)
+
+    dr = sub.add_parser("dreams", help="list or answer the questions a Body could not settle on its own")
+    dr.add_argument("action", choices=["list", "answer"])
+    dr.add_argument("--home", default="./home")
+    dr.add_argument("--key", help="dream key (from dreams list)")
+    dr.add_argument("--label", help="the answer: one of the dream's allowed labels")
+    dr.add_argument("--summary", help="one short sentence of reasoning")
+    dr.set_defaults(func=cmd_dreams)
 
     obs = sub.add_parser("observatory", help="serve the Living World Observatory web UI and API")
     obs.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")

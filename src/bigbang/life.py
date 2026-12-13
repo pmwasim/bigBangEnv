@@ -1,0 +1,184 @@
+"""Life across wakes: the heartbeat that gives a Body continuity between sessions.
+
+A True Agent (the Level 6 Body) must live longer than one process. Its host may be a
+short-lived machine (a GitHub run, a Claude cloud session) that is reclaimed after a few
+minutes. So the Body lives in *wakes*: each wake restores the organism from its home
+directory, lets it live a burst of ticks, saves it and goes back to sleep. Between wakes
+the home directory is the organism's Matter; any host that holds it can wake it.
+
+Home directory layout::
+
+    organism/          the Runner state directory (snapshot, ledger, trace, HALT)
+    senses/issues/     issue files the organism will perceive on its next wake
+    commands.txt       owner commands (OWNER trust; protect it)
+    life.json          the life journal: identity, birth and one record per wake
+    HALT               kill switch for the whole life: no wake runs while it exists
+
+The journal is measured, not narrated: each wake records brain calls, reflex hits,
+energy and issues handled, so "wakes up leaner" can be checked across days.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from .runtime import Runner, StateDir
+
+JOURNAL = "life.json"
+MAX_WAKES_KEPT = 500
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _paths(home: Path) -> dict[str, Path]:
+    return {
+        "state": home / "organism",
+        "issues": home / "senses" / "issues",
+        "commands": home / "commands.txt",
+        "journal": home / JOURNAL,
+        "halt": home / "HALT",
+    }
+
+
+def read_journal(home: str | Path) -> dict[str, Any]:
+    f = Path(home) / JOURNAL
+    if not f.exists():
+        return {"identity": None, "born_at": None, "wakes": []}
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def _vitals(rep: dict[str, Any]) -> dict[str, Any]:
+    cortex = rep.get("cortex") or {}
+    lifecycle = rep.get("lifecycle") or {}
+    soul = rep.get("soul") or {}
+    return {
+        "tick": int(rep.get("tick", 0)),
+        "identity": rep.get("identity"),
+        "soul_id": soul.get("soul_id"),
+        "generation": lifecycle.get("generation"),
+        "stage": lifecycle.get("stage"),
+        "age_ticks": lifecycle.get("age_ticks"),
+        "operating_mode": rep.get("operating_mode"),
+        "brain_calls": int(cortex.get("thoughts", 0)),
+        "brain_outages": int(cortex.get("outages", 0)),
+        "reflex_hits": int(rep.get("reflex_hits", 0)) + int(rep.get("compiled_reflex_hits", 0)),
+        "issues_labelled": int(rep.get("issues_labelled", 0)),
+        "issues_closed": int(rep.get("issues_closed", 0)),
+        "work_energy": float(rep.get("work_energy", 0.0)),
+        "homeostasis": rep.get("homeostasis") or {},
+        "halted": bool(rep.get("halted", False)),
+    }
+
+
+def wake(
+    home: str | Path,
+    *,
+    ticks: int = 60,
+    role: str = "general",
+    brain: Any = None,
+    at: str | None = None,
+    host: str = "unknown",
+) -> dict[str, Any]:
+    """Wake the organism living in ``home``, let it live ``ticks`` ticks, save it, and journal the wake.
+
+    The first wake is the organism's birth. Later wakes resume the same organism.
+    ``at`` and ``host`` are only written to the journal; the kernel never sees wall-clock time.
+    """
+    if ticks < 1:
+        raise ValueError("a wake needs at least one tick")
+    home = Path(home)
+    p = _paths(home)
+    p["issues"].mkdir(parents=True, exist_ok=True)
+    journal = read_journal(home)
+    when = at or _utc_now()
+
+    if p["halt"].exists():
+        record = {"wake": len(journal["wakes"]) + 1, "at": when, "host": host, "skipped": "HALT",
+                  "reason": p["halt"].read_text(encoding="utf-8").strip() or "HALT file"}
+        journal["wakes"].append(record)
+        _write_journal(home, journal)
+        return record
+
+    resume = (p["state"] / "snapshot.json").exists()
+    runner = Runner(
+        p["state"],
+        config=None if resume else {"organism": "body", "role": role},
+        issues_dir=p["issues"],
+        commands_file=p["commands"] if p["commands"].exists() else None,
+        resume=resume,
+        brain=brain,
+    )
+    tick_before = int(runner.kernel.tick)
+    rep = runner.run(ticks)
+    vitals = _vitals(rep)
+
+    prev = next((w for w in reversed(journal["wakes"]) if "vitals" in w), None)
+    prev_v = prev["vitals"] if prev else {}
+    same_body = prev_v.get("identity") == vitals["identity"] and prev_v.get("generation") == vitals["generation"]
+
+    def delta(key: str) -> float:
+        now = vitals[key]
+        before = prev_v.get(key, 0) if same_body else 0
+        return round(now - before, 4) if now >= before else now
+
+    handled = delta("issues_labelled") + delta("issues_closed")
+    brain_calls = delta("brain_calls")
+    record = {
+        "wake": len(journal["wakes"]) + 1,
+        "at": when,
+        "host": host,
+        "born": not resume,
+        "ticks": int(runner.kernel.tick) - tick_before,
+        "vitals": vitals,
+        "this_wake": {
+            "issues_handled": handled,
+            "brain_calls": brain_calls,
+            "reflex_hits": delta("reflex_hits"),
+            "work_energy": delta("work_energy"),
+            "brain_calls_per_issue": round(brain_calls / handled, 4) if handled else None,
+            "energy_per_issue": round(delta("work_energy") / handled, 4) if handled else None,
+        },
+    }
+    if not resume:
+        journal["identity"] = vitals["identity"]
+        journal["soul_id"] = vitals["soul_id"]
+        journal["born_at"] = when
+    journal["wakes"].append(record)
+    _write_journal(home, journal)
+    return record
+
+
+def _write_journal(home: Path, journal: dict[str, Any]) -> None:
+    journal["wakes"] = journal["wakes"][-MAX_WAKES_KEPT:]
+    StateDir(home).write_json(JOURNAL, journal)
+
+
+def summary(home: str | Path) -> dict[str, Any]:
+    """A short reading of the life so far: how long it has lived and whether it is getting leaner."""
+    journal = read_journal(home)
+    lived = [w for w in journal["wakes"] if "vitals" in w]
+    per_issue = [w["this_wake"]["brain_calls_per_issue"] for w in lived
+                 if w["this_wake"].get("brain_calls_per_issue") is not None]
+    last = lived[-1]["vitals"] if lived else {}
+    return {
+        "identity": journal.get("identity"),
+        "soul_id": journal.get("soul_id"),
+        "born_at": journal.get("born_at"),
+        "wakes": len(journal["wakes"]),
+        "wakes_lived": len(lived),
+        "age_ticks": last.get("age_ticks"),
+        "generation": last.get("generation"),
+        "stage": last.get("stage"),
+        "operating_mode": last.get("operating_mode"),
+        "issues_handled": sum(w["this_wake"]["issues_handled"] for w in lived),
+        "brain_calls_per_issue_first": per_issue[0] if per_issue else None,
+        "brain_calls_per_issue_last": per_issue[-1] if per_issue else None,
+    }
+
+
+__all__ = ["JOURNAL", "read_journal", "summary", "wake"]

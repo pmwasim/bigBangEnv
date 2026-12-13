@@ -75,6 +75,10 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Organ *(later)* | A bounded group of cells with its own budget and typed ports |
 | Body *(later)* | A unified identity + immutable policy (Genome) + operating modes |
 | Society *(later)* | Many bodies sharing one world kernel |
+| Home | The directory that holds one Body between wakes (state, journal, senses, dreams); its Matter when no host runs it |
+| Wake | One short life burst on any host: restore from Home, live N ticks, save, journal (`life.py`) |
+| Dream | A question no brain could settle, written down for a deeper thinker to answer between wakes; the answer is remembered next wake |
+| Living brain | The thinking ladder a Body uses, cheapest first: dream memory, free Workers AI, local model, capped Claude, reflex rules (`living_brain.py`) |
 
 ## Non-goals (for now)
 
