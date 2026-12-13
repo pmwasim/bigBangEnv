@@ -1,6 +1,6 @@
 // Run with: node deploy/cloudflare/life-dashboard/worker.test.mjs (tests/test_life_dashboard.py runs it).
 import assert from "node:assert/strict";
-import worker, { verifyGithubOidc } from "./worker.js";
+import worker, { handle, verifyGithubOidc } from "./worker.js";
 
 const enc = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
 const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -50,11 +50,40 @@ await assert.rejects(verifyGithubOidc(await token({}, { alg: "none" }), env, now
 // Without a valid token, /ingest refuses and stores nothing; the page escapes stored text.
 const store = new Map();
 const kv = { get: async (k) => store.get(k) ?? null, put: async (k, v) => { store.set(k, v); } };
+const opts = { now: () => now, jwks };
 const res = await worker.fetch(new Request("https://x/ingest", { method: "POST", body: "{}" }), { ...env, LIFE: kv });
 assert.equal(res.status, 403);
 assert.equal(store.size, 0);
 store.set("latest", JSON.stringify({ received_at: "2026-12-13T14:00:00", status: { stage: "<script>x</script>" } }));
 const html = await (await worker.fetch(new Request("https://x/"), { ...env, LIFE: kv })).text();
 assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>x"));
+
+// A signed heartbeat can post its status; the page shows what really happened.
+store.clear();
+const signed = async (path, init = {}) => handle(new Request(`https://x${path}`, {
+  ...init, headers: { Authorization: `Bearer ${await token({ run_id: "42" })}`, ...(init.headers || {}) } }),
+  { ...env, LIFE: kv }, opts);
+assert.equal((await signed("/ingest", { method: "POST",
+  body: JSON.stringify({ status: { issues_read: 3, issues_sorted: 2, wakes_lived: 5 } }) })).status, 200);
+const page2 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
+assert.ok(page2.includes("Issues read") && page2.includes("Issues sorted in its own notes"));
+assert.ok(!page2.includes("Issues handled") && page2.includes("none yet"));
+
+// The home backup: refused without a signed run, round-trips with one, keeps the one before.
+const gz = (n) => new Uint8Array([0x1f, 0x8b, 8, 0, n]);
+const unsigned = (init) => handle(new Request("https://x/ingest/home", init), { ...env, LIFE: kv }, opts);
+assert.equal((await unsigned({ method: "POST", body: gz(1) })).status, 403);
+assert.equal((await unsigned({ method: "GET" })).status, 403);
+assert.ok(!store.has("home"));
+assert.equal((await signed("/ingest/home", { method: "GET" })).status, 404);
+assert.equal((await signed("/ingest/home", { method: "POST", body: "not gzip" })).status, 400);
+assert.equal((await signed("/ingest/home", { method: "POST", body: gz(1) })).status, 200);
+assert.equal((await signed("/ingest/home", { method: "POST", body: gz(2) })).status, 200);
+const back = new Uint8Array(await (await signed("/ingest/home", { method: "GET" })).arrayBuffer());
+assert.equal(back[4], 2);
+assert.equal(new Uint8Array(store.get("home_prev"))[4], 1);
+assert.equal(JSON.parse(store.get("home_meta")).run_id, "42");
+const page3 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
+assert.ok(page3.includes("Memory backup") && !page3.includes("none yet"));
 
 console.log("life-dashboard worker tests: ok");

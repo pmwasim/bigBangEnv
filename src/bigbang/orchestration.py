@@ -242,6 +242,50 @@ def _default_stage_handler(node: GraphNode, graph: ExecutionGraph, board: SwarmB
     return {"ok": True, "stage": node.stage, "role": node.role, "summary": summary, "simulated": True}
 
 
+NESTED_GUARD = "BIGBANG_SWARM_TEST_RUNNING"
+
+
+def make_test_stage_handler(
+    root: str,
+    command: Optional[Sequence[str]] = None,
+    timeout: float = 900.0,
+) -> StageHandler:
+    """A real worker for the ``test`` stage: it runs the test suite in ``root`` (ADR-0039).
+
+    The stage passes only when the command exits 0. Its summary is the last line the
+    command printed (for pytest, the pass/fail count), so the board reports what ran.
+    A run inside a run is refused, so a suite that exercises the swarm cannot recurse.
+    """
+    import os
+    import subprocess
+    import sys
+
+    cmd = list(command) if command else [sys.executable, "-m", "pytest", "-q"]
+    shown = " ".join(["python", *cmd[1:]] if cmd[0] == sys.executable else cmd)
+
+    def handler(node: GraphNode, graph: ExecutionGraph, board: SwarmBoard) -> Dict[str, Any]:
+        if os.environ.get(NESTED_GUARD):
+            return {"ok": False, "stage": node.stage, "role": node.role,
+                    "error": "test stage refused: already inside a swarm test run"}
+        env = dict(os.environ, **{NESTED_GUARD: "1"})
+        try:
+            done = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "stage": node.stage, "role": node.role,
+                    "error": f"test suite did not finish within {int(timeout)} s"}
+        except OSError as exc:
+            return {"ok": False, "stage": node.stage, "role": node.role, "error": f"could not start tests: {exc}"}
+        lines = [ln.strip() for ln in (done.stdout or "").splitlines() if ln.strip()]
+        last = lines[-1] if lines else "(no output)"
+        result = {"ok": done.returncode == 0, "stage": node.stage, "role": node.role,
+                  "summary": f"Ran {shown}: {last}", "exit_code": done.returncode}
+        if done.returncode != 0:
+            result["error"] = f"tests failed (exit {done.returncode}): {last}"
+        return result
+
+    return handler
+
+
 class SwarmCoordinator:
     """Executes `ExecutionGraph` stages via role workers with a bounded debug-retry loop."""
 

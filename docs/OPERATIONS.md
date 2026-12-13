@@ -81,6 +81,8 @@ bigbang dreams import --home ./home --file answers.jsonl # apply {key, label, su
 
 On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore the home from the Actions cache, sense this repository (open issues, newest first, and failed workflow runs as symptoms), import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
 
+The swarm can do one real piece of work: `bigbang swarm --mode release --real-tests --repo .` makes the `test` stage run `python -m pytest -q` and pass only when the suite does; every other stage still says it is simulated (ADR-0039).
+
 `life status` groups wakes by UTC day (brain calls and energy per issue handled) and sets `leaner` to true once the latest working day costs less per issue than the first. The heartbeat writes it to each run's summary page.
 
 The heartbeat also posts the life status to the Cloudflare life dashboard (`deploy/cloudflare/life-dashboard/`), proving itself with a GitHub OIDC token instead of a shared secret. It posts to the owner's dashboard by default; the repository variable `BIGBANG_DASHBOARD_URL` overrides the address. See ADR-0037.

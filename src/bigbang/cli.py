@@ -192,9 +192,12 @@ def cmd_worktree(args: argparse.Namespace) -> int:
 
 
 def cmd_swarm(args: argparse.Namespace) -> int:
-    from .orchestration import SwarmCoordinator
+    from .orchestration import SwarmCoordinator, make_test_stage_handler
 
-    coord = SwarmCoordinator()
+    handlers = {}
+    if getattr(args, "real_tests", False):
+        handlers["test"] = make_test_stage_handler(args.repo)
+    coord = SwarmCoordinator(handlers=handlers)
     rep = coord.run_loop(
         goal=args.goal,
         mode=args.mode,
@@ -342,9 +345,12 @@ def cmd_worktree(args: argparse.Namespace) -> int:
 
 
 def cmd_swarm(args: argparse.Namespace) -> int:
-    from .orchestration import SwarmCoordinator
+    from .orchestration import SwarmCoordinator, make_test_stage_handler
 
-    coord = SwarmCoordinator()
+    handlers = {}
+    if getattr(args, "real_tests", False):
+        handlers["test"] = make_test_stage_handler(args.repo)
+    coord = SwarmCoordinator(handlers=handlers)
     rep = coord.run_loop(
         goal=args.goal,
         mode=args.mode,
@@ -684,6 +690,9 @@ def build_parser() -> argparse.ArgumentParser:
     sw_cmd.add_argument("--goal", default="verify and maintain bigBangEnv", help="goal for the SDLC execution graph")
     sw_cmd.add_argument("--mode", choices=["full", "debug", "release", "audit"], default="full")
     sw_cmd.add_argument("--max-debug-iterations", type=int, default=2)
+    sw_cmd.add_argument("--real-tests", action="store_true",
+                        help="the test stage really runs the test suite (python -m pytest -q) in --repo")
+    sw_cmd.add_argument("--repo", default=".", help="repository root for --real-tests")
     sw_cmd.set_defaults(func=cmd_swarm)
 
     cr_cmd = sub.add_parser("crew", help="run role-based AgenticCrew (sequential, hierarchical, or graph)")

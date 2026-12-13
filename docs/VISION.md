@@ -69,12 +69,12 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Regeneration / Wake | Per-tick budget refill; a dormant cell wakes when it can afford a step |
 | Fast spine / Reflex | Deterministic cells that act without waking the reasoner |
 | Pre-flight hold | Motors wait one tick before acting so Defense can veto |
-| Gradient *(later)* | Shared local state other cells can sense without being addressed |
-| Hormone *(later)* | Kernel-computed global scalar (fuel, stress, urgency, idle) |
-| Myelination *(later)* | Compiling a verified reasoning path into a deterministic reflex |
-| Organ *(later)* | A bounded group of cells with its own budget and typed ports |
-| Body *(later)* | A unified identity + immutable policy (Genome) + operating modes |
-| Society *(later)* | Many bodies sharing one world kernel |
+| Gradient | Shared local state other cells can sense without being addressed |
+| Hormone | Kernel-computed global scalar (fuel, stress, urgency, idle) |
+| Myelination | Compiling a verified reasoning path into a deterministic reflex |
+| Organ | A bounded group of cells with its own budget and typed ports |
+| Body | A unified identity + immutable policy (Genome) + operating modes |
+| Society | Many bodies sharing one world kernel |
 | Goal tension | The drive of unfinished work: cells holding work release a `tension` gradient; a rested Body feels it as urgency and will not sleep on it (`tension` hormone, ADR-0035) |
 | Home | The directory that holds one Body between wakes (state, journal, senses, dreams); its Matter when no host runs it |
 | Wake | One short life burst on any host: restore from Home, live N ticks, save, journal (`life.py`) |
@@ -82,11 +82,14 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Sense | A read-only window on the outside world that leaves what it sees in the Home at WORLD trust; it never acts (`senses.py`) |
 | Pain | A failed workflow run in the Body's own repository, felt as a symptom with an id above every issue number (`github_failed_runs` in `senses.py`); like any sense it is WORLD input and never acts |
 | Heartbeat | The schedule that wakes a Body on a host with no one watching (`.github/workflows/heartbeat.yml`) |
+| Memory backup | A copy of the Home kept off the host after every wake, so a forgetful host (GitHub's cache forgets after 7 days) cannot erase the Body's life; only a signed heartbeat run can write or read it (ADR-0038) |
 | Living brain | The thinking ladder a Body uses, cheapest first: dream memory, free Workers AI, local model, capped Claude, reflex rules (`living_brain.py`) |
 
 ## Non-goals (for now)
 
 - Building a general multi-agent framework or another prompt-chaining library.
-- Self-modifying goals, evolving Genomes, or "immortal" bodies.
-- Distributed / multi-host bodies.
+- Self-modifying goals. Goals come from the owner; a Body may grow, but it may not rewrite what it is for.
+- Unbounded self-change. Genomes do evolve (M6), but only by bounded, deterministic, owner-gated mutation that must pass the same kernel laws; nothing evolves its own trust floors, laws or kill switch.
+- "Immortal" bodies. A Body ages and is reborn as a new generation (lifecycle); it keeps its Home, not its youth.
+- One Body split across hosts at the same moment. A Body lives on one host per wake and may move between hosts across wakes; many Bodies can share one world (M7).
 - Competing on raw model intelligence.
