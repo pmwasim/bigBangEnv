@@ -75,6 +75,16 @@ jobs:
           bigbang life wake --home "$HOME_DIR" --brain living --host github --ticks "$TICKS" > "$RUNNER_TEMP/wake.json"
           python -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({'vitals': r.get('vitals'), 'this_wake': r.get('this_wake')}, indent=2, sort_keys=True))" "$RUNNER_TEMP/wake.json"
 
+      - name: Reflect (does it wake leaner? shown on the run page)
+        if: always()
+        run: |
+          {
+            echo "### Life so far"
+            echo '```json'
+            bigbang life status --home "$HOME_DIR" || echo '{"status": "no life yet"}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Sleep (save the home for the next wake)
         if: always()
         uses: actions/cache/save@v6

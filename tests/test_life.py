@@ -62,3 +62,28 @@ def test_cli_life_wake_and_status(tmp_path, capsys):
     assert main(["life", "status", "--home", str(home)]) == 0
     status = json.loads(capsys.readouterr().out)
     assert status["wakes_lived"] == 1
+
+
+def _wake_record(at, issues, calls, energy):
+    return {"at": at, "vitals": {}, "this_wake": {"issues_handled": issues, "brain_calls": calls,
+                                                  "work_energy": energy}}
+
+
+def test_leaner_by_day_compares_the_first_and_latest_working_days():
+    lived = [
+        _wake_record("2026-12-13T00:17:00Z", 10, 8, 100.0),
+        _wake_record("2026-12-13T06:17:00Z", 10, 6, 90.0),   # day 1: 14 calls / 20 issues
+        _wake_record("2026-12-14T00:17:00Z", 0, 0, 0.0),     # quiet wake, still counted
+        _wake_record("2026-12-14T06:17:00Z", 20, 4, 150.0),  # day 2: 4 calls / 20 issues
+    ]
+    out = life.leaner_by_day(lived)
+    assert [d["day"] for d in out["days"]] == ["2026-12-13", "2026-12-14"]
+    assert out["days"][0]["brain_calls_per_issue"] == 0.7
+    assert out["days"][1]["wakes"] == 2 and out["days"][1]["brain_calls_per_issue"] == 0.2
+    assert out["leaner"] is True
+
+
+def test_leaner_is_unknown_until_two_days_of_work():
+    out = life.leaner_by_day([_wake_record("2026-12-13T00:17:00Z", 3, 3, 9.0)])
+    assert out["leaner"] is None
+    assert life.leaner_by_day([])["days"] == []

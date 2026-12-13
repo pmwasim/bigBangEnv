@@ -178,7 +178,46 @@ def summary(home: str | Path) -> dict[str, Any]:
         "issues_handled": sum(w["this_wake"]["issues_handled"] for w in lived),
         "brain_calls_per_issue_first": per_issue[0] if per_issue else None,
         "brain_calls_per_issue_last": per_issue[-1] if per_issue else None,
+        **leaner_by_day(lived),
     }
 
 
-__all__ = ["JOURNAL", "read_journal", "summary", "wake"]
+def leaner_by_day(lived: list[dict[str, Any]]) -> dict[str, Any]:
+    """Group wakes by UTC day and answer the True Agent's question: does it wake leaner?
+
+    A day's cost is brain calls and work energy per issue handled that day. The
+    Body is *leaner* when the latest day with work costs less per issue than the
+    first one did (fewer brain calls, or equal calls and less energy); ``None``
+    until there are two days with work to compare.
+    """
+    days: dict[str, dict[str, float]] = {}
+    for w in lived:
+        day = str(w.get("at") or "")[:10] or "unknown"
+        acc = days.setdefault(day, {"wakes": 0, "issues": 0, "brain_calls": 0, "work_energy": 0.0})
+        tw = w["this_wake"]
+        acc["wakes"] += 1
+        acc["issues"] += tw.get("issues_handled", 0)
+        acc["brain_calls"] += tw.get("brain_calls", 0)
+        acc["work_energy"] = round(acc["work_energy"] + tw.get("work_energy", 0.0), 4)
+    rows = []
+    for day in sorted(days):
+        acc = days[day]
+        n = acc["issues"]
+        rows.append({
+            "day": day,
+            "wakes": acc["wakes"],
+            "issues": n,
+            "brain_calls_per_issue": round(acc["brain_calls"] / n, 4) if n else None,
+            "energy_per_issue": round(acc["work_energy"] / n, 4) if n else None,
+        })
+    worked = [r for r in rows if r["issues"]]
+    leaner = None
+    if len(worked) >= 2:
+        first, last = worked[0], worked[-1]
+        key_first = (first["brain_calls_per_issue"], first["energy_per_issue"])
+        key_last = (last["brain_calls_per_issue"], last["energy_per_issue"])
+        leaner = key_last < key_first
+    return {"days": rows[-14:], "leaner": leaner}
+
+
+__all__ = ["JOURNAL", "leaner_by_day", "read_journal", "summary", "wake"]
