@@ -75,6 +75,7 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Organ *(later)* | A bounded group of cells with its own budget and typed ports |
 | Body *(later)* | A unified identity + immutable policy (Genome) + operating modes |
 | Society *(later)* | Many bodies sharing one world kernel |
+| Goal tension | The drive of unfinished work: cells holding work release a `tension` gradient; a rested Body feels it as urgency and will not sleep on it (`tension` hormone, ADR-0035) |
 | Home | The directory that holds one Body between wakes (state, journal, senses, dreams); its Matter when no host runs it |
 | Wake | One short life burst on any host: restore from Home, live N ticks, save, journal (`life.py`) |
 | Dream | A question no brain could settle, written down for a deeper thinker to answer between wakes; the answer is remembered next wake |
