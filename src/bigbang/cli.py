@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -470,15 +471,32 @@ def cmd_life(args: argparse.Namespace) -> int:
 
 
 def cmd_dreams(args: argparse.Namespace) -> int:
-    from .living_brain import answer_dream, pending_dreams
+    from .living_brain import answer_dream, import_dream_answers, pending_dreams
 
     if args.action == "list":
         _print({"pending": pending_dreams(args.home)})
+        return 0
+    if args.action == "import":
+        if not args.file:
+            print("dreams import needs --file", file=sys.stderr)
+            return 2
+        _print(import_dream_answers(args.home, args.file))
         return 0
     if not args.key or not args.label:
         print("dreams answer needs --key and --label", file=sys.stderr)
         return 2
     _print(answer_dream(args.home, args.key, args.label, args.summary or ""))
+    return 0
+
+def cmd_senses(args: argparse.Namespace) -> int:
+    from .senses import sense_github
+
+    token = os.environ.get(args.token_env) if args.token_env else None
+    try:
+        _print(sense_github(args.home, args.repo, token))
+    except (OSError, ValueError) as exc:
+        print(f"senses: could not look at {args.repo}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 def cmd_observatory(args: argparse.Namespace) -> int:
@@ -710,12 +728,21 @@ def build_parser() -> argparse.ArgumentParser:
     lf.set_defaults(func=cmd_life)
 
     dr = sub.add_parser("dreams", help="list or answer the questions a Body could not settle on its own")
-    dr.add_argument("action", choices=["list", "answer"])
+    dr.add_argument("action", choices=["list", "answer", "import"])
     dr.add_argument("--home", default="./home")
     dr.add_argument("--key", help="dream key (from dreams list)")
     dr.add_argument("--label", help="the answer: one of the dream's allowed labels")
     dr.add_argument("--summary", help="one short sentence of reasoning")
+    dr.add_argument("--file", help="JSON lines of {key, label, summary} to import (dreams import)")
     dr.set_defaults(func=cmd_dreams)
+
+    se = sub.add_parser("senses", help="let the world into a Body's home (read-only)")
+    se.add_argument("source", choices=["github"])
+    se.add_argument("--home", default="./home")
+    se.add_argument("--repo", required=True, help="owner/name of the repository to look at")
+    se.add_argument("--token-env", default="GITHUB_TOKEN",
+                    help="environment variable holding a read-only token (optional)")
+    se.set_defaults(func=cmd_senses)
 
     obs = sub.add_parser("observatory", help="serve the Living World Observatory web UI and API")
     obs.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")

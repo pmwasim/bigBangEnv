@@ -1,0 +1,93 @@
+name: heartbeat
+
+# The True Agent's heartbeat: every six hours the Body wakes from its home,
+# looks at this repository's open issues (read-only), lives a short burst,
+# remembers, and goes back to sleep. Nothing here writes to the repository.
+#
+# Kill switch: set the repository variable BIGBANG_HALT to "true" and every
+# later wake is skipped. Delete the variable (or set it to anything else) to
+# let it live again.
+#
+# Brains (all optional, all added by the owner as Actions secrets):
+#   CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN  free Workers AI brain
+#   ANTHROPIC_API_KEY                             capped Claude brain (cheapest model)
+# With none of them the Body still lives on its rule brain and records dreams.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      ticks:
+        description: "ticks to live in this wake"
+        default: "120"
+  repository_dispatch:
+    types: [heartbeat]
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: heartbeat
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    if: vars.BIGBANG_HALT != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HOME_DIR: ${{ github.workspace }}/.bigbang-home
+      TICKS: ${{ github.event.inputs.ticks || '120' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[claude]"
+
+      - name: Remember (restore the home from the last wake)
+        uses: actions/cache/restore@v6
+        with:
+          path: .bigbang-home
+          key: bigbang-home-${{ github.run_id }}
+          restore-keys: bigbang-home-
+
+      - name: Sense (read open issues of this repository)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bigbang senses github --home "$HOME_DIR" --repo "${{ github.repository }}"
+
+      - name: Learn (apply answers to dreams, if any were committed)
+        if: hashFiles('life/dream-answers.jsonl') != ''
+        run: bigbang dreams import --home "$HOME_DIR" --file life/dream-answers.jsonl
+
+      - name: Live
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          bigbang life wake --home "$HOME_DIR" --brain living --host github --ticks "$TICKS" > "$RUNNER_TEMP/wake.json"
+          python -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({'vitals': r.get('vitals'), 'this_wake': r.get('this_wake')}, indent=2, sort_keys=True))" "$RUNNER_TEMP/wake.json"
+
+      - name: Sleep (save the home for the next wake)
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .bigbang-home
+          key: bigbang-home-${{ github.run_id }}
+
+      - name: Share what it could not settle
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: heartbeat-${{ github.run_id }}
+          path: |
+            .bigbang-home/life.json
+            .bigbang-home/dreams/pending.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
