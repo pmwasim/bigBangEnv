@@ -5,7 +5,7 @@ import pytest
 from bigbang.cli import main
 from bigbang.living_brain import DreamingBrain, import_dream_answers, pending_dreams
 from bigbang.life import wake
-from bigbang.senses import deposit, github_issues, sense_github
+from bigbang.senses import SYMPTOM_BASE, deposit, github_failed_runs, github_issues, sense_github
 
 
 def _page(numbers, *, prs=()):
@@ -57,7 +57,8 @@ def test_deposit_only_writes_what_is_new(tmp_path):
 def test_sensed_issues_reach_the_body_on_its_next_wake(tmp_path):
     fake = _FakeGitHub([[{"number": 1, "title": "Crash on start", "body": "Traceback: boom"},
                          {"number": 2, "title": "Add dark mode", "body": "please"}]])
-    assert sense_github(tmp_path, "o/r", fetch=fake) == {"repo": "o/r", "open_issues": 2, "new": 2}
+    assert sense_github(tmp_path, "o/r", fetch=fake) == {"repo": "o/r", "open_issues": 2, "new": 2,
+                                                    "failed_runs": 0}
     record = wake(tmp_path, ticks=40, at="2026-12-13T00:00:00Z")
     assert record["this_wake"]["issues_handled"] == 2
 
@@ -93,3 +94,48 @@ def test_dream_answers_import_from_a_file(tmp_path, monkeypatch):
     assert import_dream_answers(tmp_path, answers) == {"imported": 1, "skipped": 3}
     assert pending_dreams(tmp_path) == []
     assert main(["dreams", "import", "--home", str(tmp_path), "--file", str(answers)]) == 0
+
+
+def test_failed_builds_are_felt_as_symptoms(tmp_path):
+    runs = {"workflow_runs": [
+        {"id": 49113893807, "name": "ci", "head_branch": "main", "head_sha": "abcdef123",
+         "run_number": 77, "head_commit": {"message": "Break things\n\nlong body"}},
+        {"id": "not-a-number"},
+    ]}
+
+    def fetch(url, headers):
+        if "/actions/runs" in url:
+            assert "status=failure" in url
+            return runs
+        return []
+
+    symptoms = github_failed_runs("o/r", fetch=fetch)
+    assert len(symptoms) == 1
+    s = symptoms[0]
+    assert SYMPTOM_BASE <= s["id"] < 2**31
+    assert s["title"] == "Build failed: ci on main"
+    assert "abcdef1" in s["body"] and "Break things" in s["body"] and "long body" not in s["body"]
+    seen = sense_github(tmp_path, "o/r", fetch=fetch)
+    assert seen["failed_runs"] == 1 and seen["new"] == 1
+    assert sense_github(tmp_path, "o/r", fetch=fetch)["new"] == 0  # felt once
+
+
+def test_a_numb_build_sense_does_not_blind_the_body(tmp_path):
+    def fetch(url, headers):
+        if "/actions/runs" in url:
+            raise OSError("403 forbidden")
+        return [{"number": 4, "title": "Real issue", "body": ""}]
+
+    seen = sense_github(tmp_path, "o/r", fetch=fetch)
+    assert seen["new"] == 1 and "failed_runs_error" in seen
+
+
+def test_newest_issues_are_read_first():
+    calls = []
+
+    def fetch(url, headers):
+        calls.append(url)
+        return []
+
+    github_issues("o/r", fetch=fetch)
+    assert "direction=desc" in calls[0]

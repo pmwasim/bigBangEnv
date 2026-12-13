@@ -79,6 +79,7 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Wake | One short life burst on any host: restore from Home, live N ticks, save, journal (`life.py`) |
 | Dream | A question no brain could settle, written down for a deeper thinker to answer between wakes; the answer is remembered next wake |
 | Sense | A read-only window on the outside world that leaves what it sees in the Home at WORLD trust; it never acts (`senses.py`) |
+| Pain | A failed workflow run in the Body's own repository, felt as a symptom with an id above every issue number (`github_failed_runs` in `senses.py`); like any sense it is WORLD input and never acts |
 | Heartbeat | The schedule that wakes a Body on a host with no one watching (`.github/workflows/heartbeat.yml`) |
 | Living brain | The thinking ladder a Body uses, cheapest first: dream memory, free Workers AI, local model, capped Claude, reflex rules (`living_brain.py`) |
 
