@@ -32,6 +32,7 @@ permissions:
   contents: read
   issues: read
   actions: read
+  id-token: write   # lets the dashboard verify this run without any shared secret (ADR-0037)
 
 concurrency:
   group: heartbeat
@@ -97,6 +98,31 @@ jobs:
             bigbang life status --home "$HOME_DIR" || echo '{"status": "no life yet"}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report to the dashboard (only when one is set up)
+        if: always() && vars.BIGBANG_DASHBOARD_URL != ''
+        continue-on-error: true
+        env:
+          DASHBOARD_URL: ${{ vars.BIGBANG_DASHBOARD_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          bigbang life status --home "$HOME_DIR" > "$RUNNER_TEMP/status.json"
+          python - "$RUNNER_TEMP/status.json" "$RUNNER_TEMP/wake.json" "$RUNNER_TEMP/payload.json" <<'PY'
+          import json, os, sys
+          status = json.load(open(sys.argv[1]))
+          try:
+              wake = json.load(open(sys.argv[2]))
+          except (OSError, ValueError):
+              wake = {}
+          payload = {"status": status,
+                     "wake": {"vitals": wake.get("vitals"), "this_wake": wake.get("this_wake")},
+                     "run": {"url": os.environ["RUN_URL"], "host": "GitHub"}}
+          json.dump(payload, open(sys.argv[3], "w"))
+          PY
+          OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=bigbang-life" | python -c "import json,sys; print(json.load(sys.stdin)['value'])")
+          curl -sS --fail -X POST -H "Authorization: Bearer $OIDC" -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/payload.json" "${DASHBOARD_URL%/}/ingest"
 
       - name: Sleep (save the home for the next wake)
         if: always()
