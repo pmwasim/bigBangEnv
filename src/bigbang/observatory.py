@@ -966,6 +966,10 @@ class _DemoBeing:
 class ObservatoryBackend:
     """Unified state collector for Demo, Local State Directories, and Live Incus + SharedWorld."""
 
+    def _world_client(self, timeout: float) -> WorldClient:
+        """A client for the SharedWorld that carries this Observatory's write token."""
+        return WorldClient(self.world_url, timeout=timeout, write_token=self.world_token)
+
     def __init__(
         self,
         *,
@@ -977,8 +981,11 @@ class ObservatoryBackend:
         sim_interval: float = 2.5,
         incus_interval: float = 4.0,
         memory_db_path: str | Path | None = None,
+        world_token: str | None = None,
     ) -> None:
         self.lock = threading.RLock()
+        # Write token for a gated SharedWorld; None falls back to BIGBANG_WRITE_TOKEN (ADR-0032).
+        self.world_token = world_token
         self._cache_lock = threading.Lock()
         self.world_url = world_url.rstrip("/") if world_url else None
         self.world_state_path = Path(world_state_path) if world_state_path else None
@@ -1143,7 +1150,7 @@ class ObservatoryBackend:
     # ------------------------------------------------------------------- Data Loaders
     def _fetch_remote_world(self) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         assert self.world_url is not None
-        client = WorldClient(self.world_url, timeout=2.0)
+        client = self._world_client(2.0)
         summary = client.summary()
         entities_by_id: dict[str, dict[str, Any]] = {}
         seen_zones: set[str] = set()
@@ -1254,7 +1261,7 @@ class ObservatoryBackend:
         wb_map = world_bodies if world_bodies is not None else {}
         if world_bodies is None and self.world_url:
             try:
-                wb_map = WorldClient(self.world_url, timeout=1.5).summary().get("bodies", {})
+                wb_map = self._world_client(1.5).summary().get("bodies", {})
             except Exception:
                 wb_map = {}
         containers: list[dict[str, Any]] | None = None
@@ -2001,7 +2008,7 @@ class ObservatoryBackend:
                     door_obj = res["door"]
                     tick = w.tick
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 summary = client.summary()
                 doors_list = summary.get("doors", [])
                 did = door_id or (doors_list[0]["id"] if doors_list else None)
@@ -2065,7 +2072,7 @@ class ObservatoryBackend:
                             ).to_dict()
             elif self.world_url:
                 try:
-                    summary = WorldClient(self.world_url, timeout=2.0).summary()
+                    summary = self._world_client(2.0).summary()
                     tick = int(summary.get("tick", 0))
                     if body_id and body_id in summary.get("bodies", {}):
                         role = str(summary["bodies"][body_id].get("role", "general"))
@@ -2163,7 +2170,7 @@ class ObservatoryBackend:
                     demo_child.step()
                     self._demo_beings[child_id] = demo_child
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 res = client.breed_offspring(body_id, parent_b_id, zone=zone)
                 if not res.get("ok"):
                     raise ValueError("Two living companions are required before breeding a new generation.")
@@ -2231,7 +2238,7 @@ class ObservatoryBackend:
                             db.step()
                     tick = w.tick
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 summary = client.summary()
                 if zone not in summary.get("zones", {}):
                     raise ValueError(f"Unknown habitat '{zone}'.")
@@ -2308,7 +2315,7 @@ class ObservatoryBackend:
                         role = self._demo_beings[bid].role
             elif self.world_url:
                 try:
-                    summary = WorldClient(self.world_url, timeout=2.0).summary()
+                    summary = self._world_client(2.0).summary()
                     tick = int(summary.get("tick", 0))
                     if body_id and body_id in summary.get("bodies", {}):
                         role = str(summary["bodies"][body_id].get("role", "scout"))
@@ -2366,7 +2373,7 @@ class ObservatoryBackend:
                     tick = self._demo_world.tick
             elif self.world_url:
                 try:
-                    tick = int(WorldClient(self.world_url, timeout=2.0).summary().get("tick", 0))
+                    tick = int(self._world_client(2.0).summary().get("tick", 0))
                 except Exception:
                     pass
             else:
@@ -2532,7 +2539,7 @@ class ObservatoryBackend:
                     tick = self._demo_world.tick
             elif self.world_url:
                 try:
-                    tick = int(WorldClient(self.world_url, timeout=2.0).summary().get("tick", 0))
+                    tick = int(self._world_client(2.0).summary().get("tick", 0))
                 except Exception:
                     pass
             else:
@@ -2827,7 +2834,7 @@ class ObservatoryBackend:
                     self._demo_world.step(1)
                     tick = self._demo_world.tick
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 comp = client.start_competition(title, kind=trial_kind)
                 tick = int(client.summary().get("tick", 0))
             else:
@@ -2860,7 +2867,7 @@ class ObservatoryBackend:
                     tick = w.tick
                     who = being_display_name(bid)
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 summary = client.summary()
                 bid = self._resolve_target_body(summary.get("bodies", {}), body_id=body_id, zone=zone)
                 if not bid:
@@ -2916,7 +2923,7 @@ class ObservatoryBackend:
                     tick = w.tick
                     who = being_display_name(bid)
             elif self.world_url:
-                client = WorldClient(self.world_url, timeout=2.5)
+                client = self._world_client(2.5)
                 summary = client.summary()
                 zones_map = summary.get("zones", {})
                 if dest not in zones_map:
@@ -2988,7 +2995,7 @@ class ObservatoryBackend:
                     if self._demo_world.bodies.get(bid, {}).get("zone") == zone
                 ]
         elif self.world_url:
-            client = WorldClient(self.world_url, timeout=2.5)
+            client = self._world_client(2.5)
             ent_dict = client.spawn_entity(
                 zone,
                 kind=cleaned_kind,
