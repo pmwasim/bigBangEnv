@@ -3,8 +3,29 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
+
+// Skin write gate: writes carry the Observatory's token; a locked Observatory asks for it once.
+{
+  const rawFetch = window.fetch.bind(window);
+  const withToken = (opts, tok) => ({ ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${tok}` } });
+  window.fetch = async (url, opts = {}) => {
+    if (typeof url !== "string" || !url.startsWith("/api/pulse")) return rawFetch(url, opts);
+    let tok = localStorage.getItem("bigbangWriteToken");
+    let res = await rawFetch(url, tok ? withToken(opts, tok) : opts);
+    if (res.status === 401) {
+      const entered = window.prompt("This Observatory is locked. Enter its write token:");
+      if (entered && entered.trim()) {
+        tok = entered.trim();
+        localStorage.setItem("bigbangWriteToken", tok);
+        res = await rawFetch(url, withToken(opts, tok));
+      }
+    }
+    return res;
+  };
+}
 
 const POLL_INTERVAL_MS = 3200;
 const MIN_ZOOM = 0.35;

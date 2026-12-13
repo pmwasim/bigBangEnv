@@ -8,6 +8,8 @@ Wants=bigbang-world.service
 Type=simple
 WorkingDirectory=/opt/bigbang-world
 Environment=PYTHONPATH=/opt/bigbang-world/src
+# Write gate token (BIGBANG_WRITE_TOKEN=...); without it a 0.0.0.0 bind refuses to start.
+EnvironmentFile=-/etc/bigbang/gate.env
 ExecStart=/usr/bin/python3 -m bigbang observatory --host 0.0.0.0 --port 8888 --world http://127.0.0.1:8787 --incus
 Restart=on-failure
 RestartSec=3s

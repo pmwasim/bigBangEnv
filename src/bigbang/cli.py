@@ -409,7 +409,8 @@ def cmd_world(args: argparse.Namespace) -> int:
 
     if args.action == "serve":
         world = SharedWorld(state_path=args.state)
-        srv = make_world_server(world, host=args.host, port=args.port)
+        srv = make_world_server(world, host=args.host, port=args.port,
+                                write_token=args.write_token, allow_open=args.insecure_open_door)
         stop = threading.Event()
         print(json.dumps({"serving": f"http://{args.host}:{args.port}", "tick": world.tick, "zones": sorted(world.zones)}), flush=True)
 
@@ -462,7 +463,8 @@ def cmd_observatory(args: argparse.Namespace) -> int:
         sim_interval=args.interval,
     )
     backend.start_background_loop()
-    srv = make_observatory_server(backend, host=args.host, port=args.port)
+    srv = make_observatory_server(backend, host=args.host, port=args.port,
+                                  write_token=args.write_token, allow_open=args.insecure_open_door)
     actual_port = srv.server_address[1]
     print(
         json.dumps(
@@ -659,6 +661,10 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--risk", type=float, default=0.1)
     wd.add_argument("--ticks", type=int, default=1)
     wd.add_argument("--interval", type=float, default=2.0, help="seconds per world tick when serving")
+    wd.add_argument("--write-token", default=None,
+                     help="token that guards writes (default: $BIGBANG_WRITE_TOKEN)")
+    wd.add_argument("--insecure-open-door", action="store_true",
+                     help="allow unauthenticated writes on a non-loopback bind (trusted lab only)")
     wd.set_defaults(func=cmd_world)
 
     obs = sub.add_parser("observatory", help="serve the Living World Observatory web UI and API")
@@ -670,6 +676,10 @@ def build_parser() -> argparse.ArgumentParser:
     obs.add_argument("--demo", action="store_true", help="run live simulated cosmos with multi-Body organisms")
     obs.add_argument("--incus", action="store_true", help="discover live bb-* Incus containers on this host")
     obs.add_argument("--interval", type=float, default=2.5, help="seconds between demo heartbeat ticks")
+    obs.add_argument("--write-token", default=None,
+                     help="token that guards writes (default: $BIGBANG_WRITE_TOKEN)")
+    obs.add_argument("--insecure-open-door", action="store_true",
+                     help="allow unauthenticated writes on a non-loopback bind (trusted lab only)")
     obs.set_defaults(func=cmd_observatory)
     return parser
 

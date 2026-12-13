@@ -3057,9 +3057,18 @@ def make_observatory_server(
     host: str = "127.0.0.1",
     port: int = 8888,
     web_dir: Path | None = None,
+    write_token: str | None = None,
+    allow_open: bool = False,
 ) -> ThreadingHTTPServer:
-    """Create a pure-stdlib multi-threaded HTTP server for the Living World Observatory."""
+    """Create a pure-stdlib multi-threaded HTTP server for the Living World Observatory.
+
+    Writes (``POST /api/pulse``, which can approve owner operations) pass the Skin's
+    write gate: off-loopback binds need a token or refuse to start (see ``gate.py``).
+    """
+    from .gate import authorized, resolve_write_token
+
     static_root = (web_dir or WEB_DIR).resolve()
+    gate_token = resolve_write_token(host, write_token, allow_open=allow_open)
 
     class _ObservatoryHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -3131,6 +3140,9 @@ def make_observatory_server(
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != "/api/pulse":
                 self._send_json(404, {"ok": False, "error": "Endpoint not found"})
+                return
+            if not authorized(self.headers, gate_token):
+                self._send_json(401, {"ok": False, "error": "This Observatory is locked: a write token is required."})
                 return
             try:
                 raw_len = self.headers.get("Content-Length", "0")

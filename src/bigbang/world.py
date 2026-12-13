@@ -1206,13 +1206,18 @@ class SharedWorld:
 class WorldClient:
     """Zero-dependency HTTP JSON client connecting distributed Bodies to SharedWorld."""
 
-    def __init__(self, base_url: str, *, timeout: float = 2.5) -> None:
+    def __init__(self, base_url: str, *, timeout: float = 2.5, write_token: str | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = float(timeout)
+        self.write_token = write_token
 
     def _req(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .gate import client_headers
+
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
+        if method != "GET":
+            headers.update(client_headers(self.write_token))
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -1292,8 +1297,16 @@ def make_world_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8787,
+    write_token: str | None = None,
+    allow_open: bool = False,
 ) -> ThreadingHTTPServer:
-    """Create a multi-threaded stdlib HTTP JSON server around ``SharedWorld``."""
+    """Create a multi-threaded stdlib HTTP JSON server around ``SharedWorld``.
+
+    Every POST passes the Skin's write gate (see ``gate.py``); reads stay open.
+    """
+    from .gate import authorized, resolve_write_token
+
+    gate_token = resolve_write_token(host, write_token, allow_open=allow_open)
 
     class _Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, payload: dict[str, Any]) -> None:
@@ -1326,6 +1339,9 @@ def make_world_server(
                 self._send(404, {"error": str(exc)})
 
         def do_POST(self) -> None:  # noqa: N802
+            if not authorized(self.headers, gate_token):
+                self._send(401, {"error": "write token required"})
+                return
             try:
                 data = self._json_body()
                 if self.path == "/enter":

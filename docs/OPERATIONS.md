@@ -18,6 +18,8 @@ Everything below uses the `bigbang` CLI (`pip install -e .`, or `python -m bigba
 - **Issues:** `*.json` files in `--issues DIR` (`{"id": int, "title": str, "body": str}`), read in filename order, at most `issues_per_tick` (3) per tick. Always **WORLD** trust.
 - **Owner commands:** lines in `--commands FILE` (`close N`, `reopen N`, `label N <label>`). Always **OWNER** trust. *Whoever can write this file is the owner*; protect it with filesystem permissions.
 
+- **HTTP services (Observatory, SharedWorld):** reading is open; every write (`POST`) needs the write token once a service listens beyond `127.0.0.1`. Set `BIGBANG_WRITE_TOKEN` (or `--write-token`); clients (`WorldClient`, the Observatory page) send it as `Authorization: Bearer <token>`. A public bind with no token refuses to start; `--insecure-open-door` is for a trusted lab network only. The systemd units read the token from `/etc/bigbang/gate.env` (`BIGBANG_WRITE_TOKEN=...`, mode 0600).
+
 ## Everyday commands
 
 ```bash
