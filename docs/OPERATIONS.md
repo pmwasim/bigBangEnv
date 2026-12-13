@@ -83,7 +83,7 @@ On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore 
 
 `life status` groups wakes by UTC day (brain calls and energy per issue handled) and sets `leaner` to true once the latest working day costs less per issue than the first. The heartbeat writes it to each run's summary page.
 
-When the repository variable `BIGBANG_DASHBOARD_URL` is set, the heartbeat also posts the life status to the Cloudflare life dashboard (`deploy/cloudflare/life-dashboard/`), proving itself with a GitHub OIDC token instead of a shared secret. See ADR-0037.
+The heartbeat also posts the life status to the Cloudflare life dashboard (`deploy/cloudflare/life-dashboard/`), proving itself with a GitHub OIDC token instead of a shared secret. It posts to the owner's dashboard by default; the repository variable `BIGBANG_DASHBOARD_URL` overrides the address. See ADR-0037.
 
 ## Incident playbook
 

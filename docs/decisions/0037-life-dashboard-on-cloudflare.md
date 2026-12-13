@@ -19,3 +19,7 @@ The owner prefers a dashboard he can check over alerts. Each heartbeat run alrea
 - The dashboard costs nothing on the free plan and adds no secret.
 - Deploying it creates resources in the owner's Cloudflare account, so that step waits for the owner's yes.
 - Until Access is turned on, anyone with the address can read the vitals; they are already public on the repository's run pages.
+
+## Amendment (2026-12-13)
+
+The dashboard is now live in the owner's Cloudflare account and locked with Cloudflare Access (only the owner may view it; `/ingest` bypasses Access because the Worker checks the GitHub OIDC token itself). Because the agent's GitHub access cannot set repository variables, the heartbeat now uses the owner's dashboard address by default and the variable `BIGBANG_DASHBOARD_URL` only overrides it. The step runs only in `pmwasim/bigBangEnv`, so forks do not post.
