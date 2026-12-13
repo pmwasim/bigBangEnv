@@ -1,0 +1,11 @@
+name = "bigbang-life"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+REPOSITORY = "pmwasim/bigBangEnv"
+
+# Create once with: wrangler kv namespace create BIGBANG_LIFE, then put its id here.
+[[kv_namespaces]]
+binding = "LIFE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
