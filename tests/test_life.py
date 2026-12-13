@@ -87,3 +87,13 @@ def test_leaner_is_unknown_until_two_days_of_work():
     out = life.leaner_by_day([_wake_record("2026-12-13T00:17:00Z", 3, 3, 9.0)])
     assert out["leaner"] is None
     assert life.leaner_by_day([])["days"] == []
+
+
+def test_the_first_working_day_survives_journal_trimming():
+    first_day = {"day": "2026-12-13", "wakes": 4, "issues": 20, "brain_calls_per_issue": 0.7,
+                 "energy_per_issue": 9.5}
+    later = [_wake_record("2027-04-20T00:17:00Z", 10, 9, 100.0)]  # costs more than day one
+    assert life.leaner_by_day(later)["leaner"] is None             # without the baseline: no comparison
+    out = life.leaner_by_day(later, baseline=first_day)
+    assert out["first_working_day"]["day"] == "2026-12-13"
+    assert out["leaner"] is False

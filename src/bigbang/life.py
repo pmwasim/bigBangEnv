@@ -154,6 +154,11 @@ def wake(
 
 
 def _write_journal(home: Path, journal: dict[str, Any]) -> None:
+    # Fix the first working day before old wakes are trimmed, so "leaner" keeps its baseline.
+    first = leaner_by_day([w for w in journal["wakes"] if "vitals" in w],
+                          baseline=journal.get("baseline"))["first_working_day"]
+    if first is not None:
+        journal["baseline"] = first
     journal["wakes"] = journal["wakes"][-MAX_WAKES_KEPT:]
     StateDir(home).write_json(JOURNAL, journal)
 
@@ -178,17 +183,19 @@ def summary(home: str | Path) -> dict[str, Any]:
         "issues_handled": sum(w["this_wake"]["issues_handled"] for w in lived),
         "brain_calls_per_issue_first": per_issue[0] if per_issue else None,
         "brain_calls_per_issue_last": per_issue[-1] if per_issue else None,
-        **leaner_by_day(lived),
+        **leaner_by_day(lived, baseline=journal.get("baseline")),
     }
 
 
-def leaner_by_day(lived: list[dict[str, Any]]) -> dict[str, Any]:
+def leaner_by_day(lived: list[dict[str, Any]], *, baseline: dict[str, Any] | None = None) -> dict[str, Any]:
     """Group wakes by UTC day and answer the True Agent's question: does it wake leaner?
 
     A day's cost is brain calls and work energy per issue handled that day. The
     Body is *leaner* when the latest day with work costs less per issue than the
     first one did (fewer brain calls, or equal calls and less energy); ``None``
-    until there are two days with work to compare.
+    until there are two days with work to compare. ``baseline`` is the first
+    working day as kept in the journal header, so trimming old wakes never
+    moves the point of comparison.
     """
     days: dict[str, dict[str, float]] = {}
     for w in lived:
@@ -211,13 +218,15 @@ def leaner_by_day(lived: list[dict[str, Any]]) -> dict[str, Any]:
             "energy_per_issue": round(acc["work_energy"] / n, 4) if n else None,
         })
     worked = [r for r in rows if r["issues"]]
+    if baseline and baseline.get("issues") and (not worked or baseline["day"] < worked[0]["day"]):
+        worked = [baseline] + worked
     leaner = None
     if len(worked) >= 2:
         first, last = worked[0], worked[-1]
         key_first = (first["brain_calls_per_issue"], first["energy_per_issue"])
         key_last = (last["brain_calls_per_issue"], last["energy_per_issue"])
         leaner = key_last < key_first
-    return {"days": rows[-14:], "leaner": leaner}
+    return {"days": rows[-14:], "leaner": leaner, "first_working_day": worked[0] if worked else None}
 
 
 __all__ = ["JOURNAL", "leaner_by_day", "read_journal", "summary", "wake"]
