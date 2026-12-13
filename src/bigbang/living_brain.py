@@ -125,6 +125,25 @@ def answer_dream(home: str | Path, key: str, label: str, summary: str = "") -> d
     return entry
 
 
+def import_dream_answers(home: str | Path, source: str | Path) -> dict[str, int]:
+    """Apply a file of answers (one JSON object per line) to the dreams still pending.
+
+    Lines for dreams that are not pending, or that name a label the dream does not
+    allow, are skipped; an answer can only settle a question the Body really asked.
+    """
+    imported = skipped = 0
+    path = Path(source)
+    lines = path.read_text().splitlines() if path.exists() else []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            answer_dream(home, str(row["key"]), str(row["label"]), str(row.get("summary", "")))
+            imported += 1
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError):
+            skipped += 1
+    return {"imported": imported, "skipped": skipped}
+
+
 class MonthlySleep:
     """A paid brain that goes to sleep for the rest of the month once its budget is reported spent."""
 

@@ -78,6 +78,8 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Home | The directory that holds one Body between wakes (state, journal, senses, dreams); its Matter when no host runs it |
 | Wake | One short life burst on any host: restore from Home, live N ticks, save, journal (`life.py`) |
 | Dream | A question no brain could settle, written down for a deeper thinker to answer between wakes; the answer is remembered next wake |
+| Sense | A read-only window on the outside world that leaves what it sees in the Home at WORLD trust; it never acts (`senses.py`) |
+| Heartbeat | The schedule that wakes a Body on a host with no one watching (`.github/workflows/heartbeat.yml`) |
 | Living brain | The thinking ladder a Body uses, cheapest first: dream memory, free Workers AI, local model, capped Claude, reflex rules (`living_brain.py`) |
 
 ## Non-goals (for now)
