@@ -105,7 +105,9 @@ assert.equal(await pacemaker(penv, at(late + 1800)), "waiting for the paced wake
 assert.equal(calls.length, 1);
 assert.equal(await pacemaker(penv, at(late + 3700)), "paced");  // still no wake an hour later: try again
 assert.equal(calls.length, 2);
-const page4 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
+const page4 = await (await handle(new Request("https://x/"), penv, opts)).text();
 assert.ok(page4.includes("Pacemaker") && page4.includes("paced"));
+const page5 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
+assert.ok(page5.includes("off: needs its GitHub key"));  // without the key the page says it is off
 
 console.log("life-dashboard worker tests: ok");

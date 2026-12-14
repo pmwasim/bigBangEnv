@@ -95,7 +95,7 @@ export async function verifyGithubOidc(token, env, nowSeconds, fetchJwks) {
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function page(latest, backup, pacer) {
+function page(latest, backup, pacer, armed) {
   if (!latest) {
     return `<!doctype html><meta charset="utf-8"><title>bigBangEnv life</title>
 <style>body{background:#0f1115;color:#e6e6e6;font:16px system-ui;margin:3rem}</style>
@@ -130,7 +130,7 @@ ${card("Issues read", s.issues_read ?? "-")}
 ${card("Issues sorted in its own notes", s.issues_sorted ?? "-")}
 ${card("Wakes leaner?", leaner)}
 ${card("Memory backup", backup ? `${backup.at} UTC` : "none yet")}
-${card("Pacemaker", pacer ? `${pacer.outcome}, ${pacer.at} UTC` : "has not had to act")}
+${card("Pacemaker", !armed ? "off: needs its GitHub key" : pacer ? `${pacer.outcome}, ${pacer.at} UTC` : "on, has not had to act")}
 </div>
 <p class="muted">It only reads GitHub. Sorting happens in its own notes; nothing on GitHub is changed.</p>
 <h2>Day by day</h2>
@@ -199,7 +199,7 @@ export async function handle(request, env, opts) {
       const latest = JSON.parse((await env.LIFE.get("latest")) || "null");
       const backup = JSON.parse((await env.LIFE.get("home_meta")) || "null");
       const pacer = JSON.parse((await env.LIFE.get("pacer")) || "null");
-      return new Response(page(latest, backup, pacer), {
+      return new Response(page(latest, backup, pacer, Boolean(env.GITHUB_DISPATCH_TOKEN)), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" },
       });
