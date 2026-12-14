@@ -42,6 +42,18 @@ def test_lifetime_counts_survive_a_rebirth():
     assert life._lifetime(lived, "issues_seen") == 7  # 3 + 2 more, then a new Body counts 2 again
 
 
+def test_lifetime_totals_survive_trimming_old_wakes(tmp_path, monkeypatch):
+    monkeypatch.setattr(life, "MAX_WAKES_KEPT", 2)
+    home = tmp_path / "home"
+    for n, at in enumerate(("2026-12-13T00:00:00Z", "2026-12-13T06:00:00Z", "2026-12-13T12:00:00Z"), start=1):
+        _issue(home, n, f"Crash number {n}", "traceback error")
+        life.wake(home, ticks=30, at=at, host="test")
+    s = life.summary(home)
+    assert s["wakes"] == 2  # only two wakes are kept ...
+    assert s["issues_read"] == 3 and s["issues_sorted"] == 3  # ... but the life's totals remain
+    assert s["days"][-1]["issues_sorted"] == 2  # the day row counts labels only, from kept wakes
+
+
 def test_wakes_are_deterministic_across_homes(tmp_path):
     reports = []
     for name in ("a", "b"):

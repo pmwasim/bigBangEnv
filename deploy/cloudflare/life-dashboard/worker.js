@@ -76,7 +76,7 @@ function page(latest, backup) {
   const v = (latest.wake && latest.wake.vitals) || {};
   const days = Array.isArray(s.days) ? s.days.slice(-14) : [];
   const leaner = s.leaner === true ? "Yes" : s.leaner === false ? "Not yet" : "Too early to tell";
-  const rows = days.map((d) => `<tr><td>${esc(d.day)}</td><td>${esc(d.wakes)}</td><td>${esc(d.issues)}</td>
+  const rows = days.map((d) => `<tr><td>${esc(d.day)}</td><td>${esc(d.wakes)}</td><td>${esc(d.issues_sorted ?? d.issues)}</td>
 <td>${esc(d.brain_calls_per_issue ?? "-")}</td><td>${esc(d.energy_per_issue ?? "-")}</td></tr>`).join("");
   const card = (label, value) => `<div class="card"><div class="l">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
