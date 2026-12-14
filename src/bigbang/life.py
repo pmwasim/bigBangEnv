@@ -138,12 +138,20 @@ def wake(
         "vitals": vitals,
         "this_wake": {
             "issues_handled": handled,
+            "issues_sorted": delta("issues_labelled"),
             "brain_calls": brain_calls,
             "reflex_hits": delta("reflex_hits"),
             "work_energy": delta("work_energy"),
             "brain_calls_per_issue": round(brain_calls / handled, 4) if handled else None,
             "energy_per_issue": round(delta("work_energy") / handled, 4) if handled else None,
         },
+    }
+    totals = journal.get("totals") or _totals_from(
+        [w for w in journal["wakes"] if "vitals" in w])
+    journal["totals"] = {
+        "issues_read": totals["issues_read"] + int(delta("issues_seen")),
+        "issues_sorted": totals["issues_sorted"] + int(delta("issues_labelled")),
+        "issues_handled": totals["issues_handled"] + int(handled),
     }
     if not resume:
         journal["identity"] = vitals["identity"]
@@ -171,6 +179,8 @@ def summary(home: str | Path) -> dict[str, Any]:
     per_issue = [w["this_wake"]["brain_calls_per_issue"] for w in lived
                  if w["this_wake"].get("brain_calls_per_issue") is not None]
     last = lived[-1]["vitals"] if lived else {}
+    # Lifetime totals live in the journal header, so trimming old wakes never shrinks them.
+    totals = journal.get("totals") or _totals_from(lived)
     return {
         "identity": journal.get("identity"),
         "soul_id": journal.get("soul_id"),
@@ -181,14 +191,23 @@ def summary(home: str | Path) -> dict[str, Any]:
         "generation": last.get("generation"),
         "stage": last.get("stage"),
         "operating_mode": last.get("operating_mode"),
-        "issues_handled": sum(w["this_wake"]["issues_handled"] for w in lived),
+        "issues_handled": totals["issues_handled"],
         # What really happened, for the life page: issues it read from GitHub, and how many it
         # sorted (labelled) in its own notes. It never writes to GitHub.
-        "issues_read": _lifetime(lived, "issues_seen"),
-        "issues_sorted": _lifetime(lived, "issues_labelled"),
+        "issues_read": totals["issues_read"],
+        "issues_sorted": totals["issues_sorted"],
         "brain_calls_per_issue_first": per_issue[0] if per_issue else None,
         "brain_calls_per_issue_last": per_issue[-1] if per_issue else None,
         **leaner_by_day(lived, baseline=journal.get("baseline")),
+    }
+
+
+def _totals_from(lived: list[dict[str, Any]]) -> dict[str, int]:
+    """Lifetime totals rebuilt from the wakes still kept (for journals written before totals existed)."""
+    return {
+        "issues_read": _lifetime(lived, "issues_seen"),
+        "issues_sorted": _lifetime(lived, "issues_labelled"),
+        "issues_handled": int(sum(w["this_wake"].get("issues_handled", 0) for w in lived)),
     }
 
 
@@ -218,10 +237,11 @@ def leaner_by_day(lived: list[dict[str, Any]], *, baseline: dict[str, Any] | Non
     days: dict[str, dict[str, float]] = {}
     for w in lived:
         day = str(w.get("at") or "")[:10] or "unknown"
-        acc = days.setdefault(day, {"wakes": 0, "issues": 0, "brain_calls": 0, "work_energy": 0.0})
+        acc = days.setdefault(day, {"wakes": 0, "issues": 0, "sorted": 0, "brain_calls": 0, "work_energy": 0.0})
         tw = w["this_wake"]
         acc["wakes"] += 1
         acc["issues"] += tw.get("issues_handled", 0)
+        acc["sorted"] += tw.get("issues_sorted", tw.get("issues_handled", 0))
         acc["brain_calls"] += tw.get("brain_calls", 0)
         acc["work_energy"] = round(acc["work_energy"] + tw.get("work_energy", 0.0), 4)
     rows = []
@@ -232,6 +252,7 @@ def leaner_by_day(lived: list[dict[str, Any]], *, baseline: dict[str, Any] | Non
             "day": day,
             "wakes": acc["wakes"],
             "issues": n,
+            "issues_sorted": acc["sorted"],
             "brain_calls_per_issue": round(acc["brain_calls"] / n, 4) if n else None,
             "energy_per_issue": round(acc["work_energy"] / n, 4) if n else None,
         })
