@@ -1,6 +1,6 @@
 // Run with: node deploy/cloudflare/life-dashboard/worker.test.mjs (tests/test_life_dashboard.py runs it).
 import assert from "node:assert/strict";
-import worker, { handle, verifyGithubOidc } from "./worker.js";
+import worker, { handle, pacemaker, verifyGithubOidc } from "./worker.js";
 
 const enc = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
 const { publicKey, privateKey } = await crypto.subtle.generateKey(
@@ -85,5 +85,27 @@ assert.equal(new Uint8Array(store.get("home_prev"))[4], 1);
 assert.equal(JSON.parse(store.get("home_meta")).run_id, "42");
 const page3 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
 assert.ok(page3.includes("Memory backup") && !page3.includes("none yet"));
+
+// The pacemaker starts a wake only when the heart has missed one, and only with its token.
+store.clear();
+const calls = [];
+const gh = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 204 }); };
+const at = (secs) => ({ now: () => secs, fetch: gh });
+assert.equal(await pacemaker({ ...env, LIFE: kv }, at(now)), "off: no dispatch token");
+const penv = { ...env, LIFE: kv, GITHUB_DISPATCH_TOKEN: "t0k" };
+store.set("latest", JSON.stringify({ received_at: new Date((now - 3600) * 1000).toISOString().slice(0, 19) }));
+assert.equal(await pacemaker(penv, at(now)), "heart is beating");
+assert.equal(calls.length, 0);
+const late = now + 6 * 3600;  // the last wake is now seven hours old
+assert.equal(await pacemaker(penv, at(late)), "paced");
+assert.equal(calls.length, 1);
+assert.ok(calls[0].url.endsWith("/repos/pmwasim/bigBangEnv/actions/workflows/heartbeat.yml/dispatches"));
+assert.equal(JSON.parse(calls[0].init.body).ref, "main");
+assert.equal(await pacemaker(penv, at(late + 1800)), "waiting for the paced wake");
+assert.equal(calls.length, 1);
+assert.equal(await pacemaker(penv, at(late + 3700)), "paced");  // still no wake an hour later: try again
+assert.equal(calls.length, 2);
+const page4 = await (await handle(new Request("https://x/"), { ...env, LIFE: kv }, opts)).text();
+assert.ok(page4.includes("Pacemaker") && page4.includes("paced"));
 
 console.log("life-dashboard worker tests: ok");

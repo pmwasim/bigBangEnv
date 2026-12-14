@@ -235,13 +235,20 @@ def leaner_by_day(lived: list[dict[str, Any]], *, baseline: dict[str, Any] | Non
     moves the point of comparison.
     """
     days: dict[str, dict[str, float]] = {}
+    prev_v: dict[str, Any] | None = None
     for w in lived:
         day = str(w.get("at") or "")[:10] or "unknown"
         acc = days.setdefault(day, {"wakes": 0, "issues": 0, "sorted": 0, "brain_calls": 0, "work_energy": 0.0})
         tw = w["this_wake"]
         acc["wakes"] += 1
         acc["issues"] += tw.get("issues_handled", 0)
-        acc["sorted"] += tw.get("issues_sorted", tw.get("issues_handled", 0))
+        if "issues_sorted" in tw:
+            acc["sorted"] += tw["issues_sorted"]
+        else:  # a wake recorded before this count existed: take it from the vitals' labels
+            v = w.get("vitals") or {}
+            acc["sorted"] += _lifetime([{"vitals": prev_v}, {"vitals": v}], "issues_labelled") - _lifetime(
+                [{"vitals": prev_v}], "issues_labelled") if prev_v else int(v.get("issues_labelled", 0) or 0)
+        prev_v = w.get("vitals")
         acc["brain_calls"] += tw.get("brain_calls", 0)
         acc["work_energy"] = round(acc["work_energy"] + tw.get("work_energy", 0.0), 4)
     rows = []

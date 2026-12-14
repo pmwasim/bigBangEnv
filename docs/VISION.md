@@ -83,6 +83,7 @@ The industry is building smarter *cells in a vacuum* (better prompts, bigger mod
 | Pain | A failed workflow run in the Body's own repository, felt as a symptom with an id above every issue number (`github_failed_runs` in `senses.py`); like any sense it is WORLD input and never acts |
 | Heartbeat | The schedule that wakes a Body on a host with no one watching (`.github/workflows/heartbeat.yml`) |
 | Memory backup | A copy of the Home kept off the host after every wake, so a forgetful host (GitHub's cache forgets after 7 days) cannot erase the Body's life; only a signed heartbeat run can write or read it (ADR-0038) |
+| Pacemaker | A second timer outside the host: when no wake has arrived for one interval plus grace, it starts the heartbeat itself, and does nothing while the heart beats on time (ADR-0040) |
 | Living brain | The thinking ladder a Body uses, cheapest first: dream memory, free Workers AI, local model, capped Claude, reflex rules (`living_brain.py`) |
 
 ## Non-goals (for now)
