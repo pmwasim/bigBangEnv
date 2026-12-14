@@ -11,6 +11,12 @@
 // GET  /ingest/home  The heartbeat fetches that backup when GitHub's cache has
 //                    forgotten the home. Same check; nobody else can read it.
 //
+// Pacemaker (ADR-0040): a Cron Trigger checks every 30 minutes. If no wake has reached
+//                    this page for over 6 h 15 min, it starts the heartbeat itself
+//                    (workflow_dispatch). It needs the secret GITHUB_DISPATCH_TOKEN, a
+//                    fine-grained GitHub token for this one repository with Actions
+//                    write only; without it the pacemaker stays off and says so.
+//
 // Storage: one KV namespace bound as LIFE ("latest", a short history, and the
 // home backup "home" with the one before it kept as "home_prev").
 // Privacy: Cloudflare Access locks the page; /ingest (and /ingest/home under it)
@@ -21,6 +27,29 @@ const AUDIENCE = "bigbang-life";
 const MAX_BODY = 64 * 1024;
 const HISTORY = 120;
 const MAX_HOME = 5 * 1024 * 1024;
+const HEART_GAP_MS = (6 * 60 + 15) * 60 * 1000; // one heartbeat interval plus 15 minutes of grace
+const PACE_RETRY_MS = 60 * 60 * 1000; // after pacing, give the started wake an hour to land
+
+export async function pacemaker(env, opts) {
+  const now = opts.now() * 1000;
+  const note = async (outcome) => {
+    await env.LIFE.put("pacer", JSON.stringify({ at: new Date(now).toISOString().slice(0, 19), outcome }));
+    return outcome;
+  };
+  if (!env.GITHUB_DISPATCH_TOKEN) return "off: no dispatch token";
+  const latest = JSON.parse((await env.LIFE.get("latest")) || "null");
+  const last = latest && latest.received_at ? Date.parse(`${latest.received_at}Z`) : 0;
+  if (last && now - last < HEART_GAP_MS) return "heart is beating";
+  const pacer = JSON.parse((await env.LIFE.get("pacer")) || "null");
+  if (pacer && pacer.outcome === "paced" && now - Date.parse(`${pacer.at}Z`) < PACE_RETRY_MS) return "waiting for the paced wake";
+  const res = await opts.fetch(
+    `https://api.github.com/repos/${env.REPOSITORY}/actions/workflows/heartbeat.yml/dispatches`,
+    { method: "POST", body: JSON.stringify({ ref: "main" }), headers: {
+      authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`, accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28", "user-agent": "bigbang-life-pacemaker", "content-type": "application/json" } },
+  );
+  return note(res.status === 204 ? "paced" : `dispatch refused (HTTP ${res.status})`);
+}
 
 function b64urlToBytes(s) {
   const pad = "=".repeat((4 - (s.length % 4)) % 4);
@@ -66,7 +95,7 @@ export async function verifyGithubOidc(token, env, nowSeconds, fetchJwks) {
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-function page(latest, backup) {
+function page(latest, backup, pacer, armed) {
   if (!latest) {
     return `<!doctype html><meta charset="utf-8"><title>bigBangEnv life</title>
 <style>body{background:#0f1115;color:#e6e6e6;font:16px system-ui;margin:3rem}</style>
@@ -101,6 +130,7 @@ ${card("Issues read", s.issues_read ?? "-")}
 ${card("Issues sorted in its own notes", s.issues_sorted ?? "-")}
 ${card("Wakes leaner?", leaner)}
 ${card("Memory backup", backup ? `${backup.at} UTC` : "none yet")}
+${card("Pacemaker", !armed ? "off: needs its GitHub key" : pacer ? `${pacer.outcome}, ${pacer.at} UTC` : "on, has not had to act")}
 </div>
 <p class="muted">It only reads GitHub. Sorting happens in its own notes; nothing on GitHub is changed.</p>
 <h2>Day by day</h2>
@@ -168,7 +198,8 @@ export async function handle(request, env, opts) {
     if (request.method === "GET" && url.pathname === "/") {
       const latest = JSON.parse((await env.LIFE.get("latest")) || "null");
       const backup = JSON.parse((await env.LIFE.get("home_meta")) || "null");
-      return new Response(page(latest, backup), {
+      const pacer = JSON.parse((await env.LIFE.get("pacer")) || "null");
+      return new Response(page(latest, backup, pacer, Boolean(env.GITHUB_DISPATCH_TOKEN)), {
         headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" },
       });
@@ -179,5 +210,8 @@ export async function handle(request, env, opts) {
 export default {
   fetch(request, env) {
     return handle(request, env, { now: () => Math.floor(Date.now() / 1000), jwks: githubJwks });
+  },
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(pacemaker(env, { now: () => Math.floor(Date.now() / 1000), fetch }));
   },
 };

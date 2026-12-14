@@ -5,6 +5,10 @@ compatibility_date = "2026-12-01"
 [vars]
 REPOSITORY = "pmwasim/bigBangEnv"
 
+# The pacemaker (ADR-0040) looks every 30 minutes; it only acts when a wake is overdue.
+[triggers]
+crons = ["*/30 * * * *"]
+
 # Create once with: wrangler kv namespace create BIGBANG_LIFE, then put its id here.
 [[kv_namespaces]]
 binding = "LIFE"

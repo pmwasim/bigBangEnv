@@ -64,6 +64,14 @@ def test_wakes_are_deterministic_across_homes(tmp_path):
     assert reports[0] == reports[1]
 
 
+def test_old_wakes_count_only_labels_as_sorted():
+    old = lambda at, lab, clo: {"at": at, "vitals": {"identity": "a", "generation": 1, "issues_labelled": lab,
+                                                     "issues_closed": clo},
+                                "this_wake": {"issues_handled": 2, "brain_calls": 0, "work_energy": 0.0}}
+    days = life.leaner_by_day([old("2026-12-13T00:00Z", 1, 1), old("2026-12-13T06:00Z", 2, 2)])["days"]
+    assert days[0]["issues"] == 4 and days[0]["issues_sorted"] == 2  # closings are not sorting
+
+
 def test_halt_file_stops_every_wake(tmp_path):
     home = tmp_path / "home"
     life.wake(home, ticks=5, at="t0")

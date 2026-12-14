@@ -13,6 +13,10 @@ No shared secret. The heartbeat asks GitHub for an OIDC token (audience `bigbang
 3. The heartbeat posts to the owner's dashboard (https://bigbang-life.pmwasim-account.workers.dev) by default. To point it elsewhere, add an Actions **variable** (not a secret) named `BIGBANG_DASHBOARD_URL` with the Worker's address. The next heartbeat fills the page.
 4. To make the page private, put Cloudflare Access (Zero Trust, free plan) in front of the address and allow only your own email. Leave `/ingest` reachable for the heartbeat by adding an Access bypass for that one path.
 
+5. Optional, the pacemaker (ADR-0040): GitHub's own schedule does not always fire. Every 30 minutes the Worker checks whether a wake has arrived in the last 6 h 15 min, and if not, starts one. For that it needs a Worker **secret** `GITHUB_DISPATCH_TOKEN`: a fine-grained GitHub token for `pmwasim/bigBangEnv` only, with the single permission *Actions: Read and write*. Without it the pacemaker stays off and the page says so.
+
+It also keeps the memory backup (ADR-0038) at `/ingest/home`, under the same bypass and the same signed-run check.
+
 The page shows only vitals (mode, age, counts, per-day cost). It never shows issue text, keys or account ids.
 
 ## Tests
