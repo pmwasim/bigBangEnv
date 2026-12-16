@@ -1,6 +1,6 @@
 # ADR-0040: The pacemaker
 
-- **Status:** Accepted
+- **Status:** Accepted; context amended by ADR-0041 (GitHub's schedule does fire, but only for some slots)
 - **Date:** 2026-12-14
 
 ## Context

@@ -79,7 +79,7 @@ bigbang senses github --home ./home --repo owner/name    # new open issues and f
 bigbang dreams import --home ./home --file answers.jsonl # apply {key, label, summary} lines
 ```
 
-On GitHub, `.github/workflows/heartbeat.yml` does this every six hours: restore the home from the Actions cache, sense this repository (open issues, newest first, and failed workflow runs as symptoms), import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
+On GitHub, `.github/workflows/heartbeat.yml` does this about every six hours (GitHub knocks hourly and a small gate lets it wake only when its last wake is at least 5 h 30 min old, ADR-0041): restore the home from the Actions cache, sense this repository (open issues, newest first, and failed workflow runs as symptoms), import `life/dream-answers.jsonl` if present, wake on the `living` brain, save the home, upload the journal and pending dreams. Brains are optional Actions secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`). Set the repository variable `BIGBANG_HALT` to `true` to stop it. See ADR-0034.
 
 The swarm can do one real piece of work: `bigbang swarm --mode release --real-tests --repo .` makes the `test` stage run `python -m pytest -q` and pass only when the suite does; every other stage still says it is simulated (ADR-0039).
 

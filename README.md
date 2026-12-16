@@ -57,7 +57,7 @@ See the [operations runbook](docs/OPERATIONS.md).
 - [Operations](docs/OPERATIONS.md) — state directory, CLI, incident playbook
 - [Evaluation](docs/EVALUATION.md) — M1 exit-criteria results
 - [Roadmap](docs/ROADMAP.md) — milestones M0–M8 with exit criteria
-- [Decisions](docs/decisions/) — ADRs 0001–0040
+- [Decisions](docs/decisions/) — ADRs 0001–0041
 - [AGENTS.md](AGENTS.md) — guide for coding agents · [handoff](AGENTS-HANDOFF.md)
 - [Review v0](docs/review-v0.md) · [Origin](docs/origin/gemini-conversation.md)
 
