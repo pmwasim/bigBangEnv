@@ -93,7 +93,7 @@ Sessions end and the next agent starts cold. Every PR description ends with a ha
 
 The owner mandates that `bigBangEnv` carry **autonomous, organic runs** in complete isolation, and that it needs no machine of his to live.
 
-- **Home:** the True Agent lives on free GitHub runs (`.github/workflows/heartbeat.yml`, every 6 hours) with Cloudflare's free tier around it: the Workers AI brain, the life page and the memory backup (`deploy/cloudflare/life-dashboard/`, behind Cloudflare Access). Development and tests run in Claude's cloud. No step of the life may depend on a machine being on.
+- **Home:** the True Agent lives on free GitHub runs (`.github/workflows/heartbeat.yml`, about every 6 hours; see ADR-0041) with Cloudflare's free tier around it: the Workers AI brain, the life page and the memory backup (`deploy/cloudflare/life-dashboard/`, behind Cloudflare Access). Development and tests run in Claude's cloud. No step of the life may depend on a machine being on.
 - **Budget:** zero, except the owner's Claude Console account capped at $5 a month. Its key lives only as a GitHub secret. Never add another paid or metered service without the owner's yes.
 - **Optional extra host:** Proxmox node VM 300 (`bigbang-node`) may host Bodies too (see [`deploy/PROXMOX_DEPLOYMENT.md`](deploy/PROXMOX_DEPLOYMENT.md)). It is an extra, never a requirement.
 - **Strict boundary:** `bigBangEnv` **SHALL NOT** touch, deploy to, or interact with **VM100** (`agentic-ai-node`), **VM200**, or any other existing virtual machines or workloads.

@@ -13,9 +13,12 @@ name: heartbeat
 #   ANTHROPIC_API_KEY                             capped Claude brain (cheapest model)
 # With none of them the Body still lives on its rule brain and records dreams.
 
+# Timing (ADR-0041): GitHub knocks every hour, because it delivers only some
+# scheduled runs; the gate job lets the Body wake only when its last wake is
+# at least five and a half hours old, so it still lives about every six hours.
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       ticks:
@@ -39,8 +42,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  wake:
+  # A few seconds per knock: find when the Body last really woke (its wake job
+  # ran, whatever started it) and say whether it is due. Started by hand or by
+  # the pacemaker, it is always due. If no past wake is found, it is due.
+  gate:
     if: vars.BIGBANG_HALT != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          MIN_GAP: "19800"   # 5 h 30 min, in seconds
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"; echo "Started by $EVENT: wake now."; exit 0
+          fi
+          last=""
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/heartbeat.yml/runs?status=completed&per_page=30" --jq '.workflow_runs[].id'); do
+            t=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --jq '[.jobs[] | select(.name == "wake" and .conclusion != "skipped")][0].started_at // empty' || true)
+            if [ -n "$t" ]; then last="$t"; break; fi
+          done
+          if [ -z "$last" ]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"; echo "No past wake found: wake now."; exit 0
+          fi
+          age=$(( $(date -u +%s) - $(date -u -d "$last" +%s) ))
+          if [ "$age" -ge "$MIN_GAP" ]; then due=true; else due=false; fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "Last wake started $last ($((age / 60)) min ago): due=$due"
+
+  wake:
+    needs: gate
+    if: needs.gate.outputs.due == 'true' && vars.BIGBANG_HALT != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
