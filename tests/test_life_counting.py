@@ -38,6 +38,17 @@ def test_an_old_journal_is_recounted_so_rebirths_do_not_repeat_work(tmp_path):
     assert s["issues_sorted"] == 2 and s["leaner"] is None  # one working day: nothing to compare yet
 
 
+def test_a_trimmed_journal_keeps_its_totals_and_baseline(tmp_path):
+    _old_journal(tmp_path, [("2026-12-13", _v(1, 2, 2, 9.276)), ("2026-12-16", _v(2, 2, 2, 9.276))])
+    j = json.loads((tmp_path / "life.json").read_text(encoding="utf-8"))
+    for w in j["wakes"]:
+        w["wake"] += 600  # older wakes were trimmed away
+    j["baseline"] = {"day": "2026-11-01", "issues": 9, "brain_calls_per_issue": 1.0, "energy_per_issue": 5.0}
+    (tmp_path / "life.json").write_text(json.dumps(j), encoding="utf-8")
+    repaired = read_journal(tmp_path)
+    assert repaired["totals"]["issues_sorted"] == 6 and repaired["baseline"]["day"] == "2026-11-01"
+
+
 def test_a_new_soul_starts_its_count_from_zero(tmp_path):
     _old_journal(tmp_path, [
         ("2026-12-13", _v(1, 2, 2, 9.0)),

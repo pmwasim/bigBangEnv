@@ -130,7 +130,8 @@ def test_pain_heals_when_a_later_run_passes_or_the_branch_is_gone():
         run(8, 1, "main", "failure"),       # ... so this older failure has healed
         run(7, 2, "main", "failure"),       # wf2 on main is failing now: real pain
         run(6, 1, "old-branch", "failure"), # its branch was deleted: healed
-        run(5, 1, "dev", "cancelled"),      # not a failure
+        run(5, 1, "dev", "cancelled"),      # neither hurts nor heals ...
+        run(4, 1, "dev", "failure"),        # ... so dev's real failure still hurts
     ]}
 
     def fetch(url, headers):
@@ -141,7 +142,7 @@ def test_pain_heals_when_a_later_run_passes_or_the_branch_is_gone():
         return []
 
     symptoms = github_failed_runs("o/r", fetch=fetch)
-    assert [s["title"] for s in symptoms] == ["Build failed: wf2 on main"]
+    assert sorted(s["title"] for s in symptoms) == ["Build failed: wf1 on dev", "Build failed: wf2 on main"]
 
 
 def test_pain_looks_back_past_a_full_page_of_heartbeat_runs():

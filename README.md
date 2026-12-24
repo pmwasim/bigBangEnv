@@ -33,7 +33,7 @@ No API key is needed anywhere. The real-model brain is a free local model, Qwen2
 
 ```bash
 pip install -e ".[dev]"            # add ,local for the free local model, ,claude for capped Claude
-pytest                             # 258 tests
+pytest                             # 259 tests
 bigbang eval                       # M1 exit-criteria suite
 python examples/first_light.py     # the kernel law in 40 lines
 examples/caretaker/operate.sh      # boot, replay, daemon, live input, kill switch, revive

@@ -147,6 +147,8 @@ def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | No
         name = str(run.get("name") or "workflow")
         branch = str(run.get("head_branch") or "?")
         key = (str(run.get("workflow_id") or name), branch)
+        if run.get("conclusion") not in ("success", "failure"):
+            continue  # cancelled, skipped or timed out runs neither hurt nor heal
         if key in newest:
             continue  # an older run of a workflow whose newest run was already judged
         newest.add(key)

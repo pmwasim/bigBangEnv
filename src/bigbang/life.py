@@ -104,8 +104,15 @@ def _repair(journal: dict[str, Any]) -> dict[str, Any]:
         w["this_wake"] = _this_wake(prev_v, w["vitals"])
         prev_v = w["vitals"]
     lived = [w for w in journal.get("wakes", []) if "vitals" in w]
-    journal["totals"] = _totals_from(lived)
-    journal["baseline"] = leaner_by_day(lived)["first_working_day"]
+    wakes = journal.get("wakes", [])
+    untrimmed = not wakes or wakes[0].get("wake") == 1
+    # Old totals hold the double count, so rebuild them while every wake is still kept. A
+    # journal already trimmed keeps its totals: the wakes they came from are gone.
+    if untrimmed or "totals" not in journal:
+        journal["totals"] = _totals_from(lived)
+    # The baseline is the first working day, which rebirths never changed; keep it.
+    if not journal.get("baseline"):
+        journal["baseline"] = leaner_by_day(lived)["first_working_day"]
     journal["counting"] = COUNTING
     return journal
 
