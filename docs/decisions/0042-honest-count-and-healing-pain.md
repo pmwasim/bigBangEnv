@@ -25,3 +25,4 @@ The learning machinery itself works. A real 12-wake run, one process per wake as
 - The life page tells the truth: 2 items read and sorted in its whole life so far, and "leaner" stays unanswered until there is a second day with work.
 - With no open issues and nothing failing, the Body has nothing to do and rests. It cannot learn from a world that gives it nothing that repeats; feeding it real, recurring work is a separate decision.
 - Older wakes' per-wake numbers are recounted from vitals; lifetime totals are rebuilt from the wakes kept.
+- The same audit found the agentic crew (`bigbang crew`, the `agentic-crew` workflow) reporting all six of its stages as real while each did nothing but echo its task text. Following ADR-0039, a crew task with no runner, and a manager sign-off over such tasks, now report as simulated.
