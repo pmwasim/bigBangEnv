@@ -124,6 +124,16 @@ def test_an_issue_asked_in_one_wake_and_sorted_later_counts_as_brain(tmp_path):
     assert out["practice_wake"]["brain"] == 1
 
 
+def test_a_long_stretch_of_unsorted_issues_does_not_stall_the_search(tmp_path):
+    items = [_item(n, f"t{n}", "", ["Needs Triage"], f"2026-09-01T{n // 60:02d}:{n % 60:02d}:00Z")
+             for n in range(1, 351)]
+    items += [_item(1000 + n, f"Real bug {n}", "", ["Bug"], f"2026-09-02T00:{n:02d}:00Z") for n in range(3)]
+    fetch = fake_search(items)
+    first = practice.practice_wake(tmp_path, fetch=fetch, ticks=20)["practice_wake"]
+    second = practice.practice_wake(tmp_path, fetch=fetch, ticks=20)["practice_wake"]
+    assert first["fetched"] == 0 and second["fetched"] == 3
+
+
 def test_practice_brain_never_gets_the_claude_key():
     seen = {}
 

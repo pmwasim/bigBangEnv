@@ -81,11 +81,14 @@ def answer_for(labels: Iterable[str], label_map: dict[str, str]) -> str | None:
 
 def fetch_sorted_issues(repo: str, since: str, token: str | None = None, *, fetch: Fetch | None = None,
                         skip: Iterable[int] = (), want: int = 20,
-                        label_map: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                        label_map: dict[str, str] | None = None,
+                        progress: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Closed, maintainer-sorted issues of ``repo`` created at or after ``since``, oldest first.
 
     Read-only: one GET per search page. Returns at most ``want`` issues not in ``skip``,
     each with its hidden ``answer``. Text is cut to the same lengths as the open-issue sense.
+    ``progress["last_created"]`` is set to the creation time of the last issue looked at, sorted
+    or not, so a stretch of unsorted issues cannot hold the search in one place.
     """
     _check_repo(repo)
     fetch = fetch or _http_json
@@ -106,6 +109,8 @@ def fetch_sorted_issues(repo: str, since: str, token: str | None = None, *, fetc
             number, title = item.get("number"), item.get("title")
             if not isinstance(number, int) or isinstance(number, bool) or not isinstance(title, str):
                 continue
+            if progress is not None and isinstance(item.get("created_at"), str):
+                progress["last_created"] = max(progress.get("last_created", ""), item["created_at"])
             if number in seen:
                 continue
             names = [lb.get("name", "") for lb in item.get("labels") or [] if isinstance(lb, dict)]
@@ -185,16 +190,19 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
         return {"skipped": "trial over", "verdict": card["verdict"]}
 
     since = card.get("cursor") or TRIAL["created_from"]
+    progress: dict[str, str] = {}
     try:
         fresh = fetch_sorted_issues(TRIAL["repo"], since, token, fetch=fetch,
-                                    skip=(int(k) for k in answers), want=TRIAL["per_wake"])
+                                    skip=(int(k) for k in answers), want=TRIAL["per_wake"],
+                                    progress=progress)
+        if progress.get("last_created", "") > since:
+            card["cursor"] = progress["last_created"]
         fetch_error = None
     except (OSError, ValueError) as exc:
         fresh, fetch_error = [], type(exc).__name__
     for issue in fresh:
         answers[str(issue["id"])] = {"answer": issue["answer"], "key": _key(issue["title"], issue["body"]),
                                      "title": issue["title"], "body": issue["body"]}
-        card["cursor"] = max(card.get("cursor") or "", issue["created_at"]) or card.get("cursor")
     # Only id, title and body reach the Body; the answer stays outside its senses.
     deposit(home, [{"id": i["id"], "title": i["title"], "body": i["body"]} for i in fresh])
     _write(p["answers"], answers)

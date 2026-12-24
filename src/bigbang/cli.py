@@ -523,7 +523,11 @@ def cmd_practice(args: argparse.Namespace) -> int:
         return 0
     token = os.environ.get(args.token_env) if args.token_env else None
     brain = practice.make_practice_brain(args.home) if args.brain == "living" else None
-    _print(practice.practice_wake(args.home, brain=brain, token=token, ticks=args.ticks, host=args.host))
+    try:
+        _print(practice.practice_wake(args.home, brain=brain, token=token, ticks=args.ticks, host=args.host))
+    except (OSError, ValueError) as exc:
+        print(f"practice: could not wake the practice Body: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
