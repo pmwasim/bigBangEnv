@@ -45,11 +45,69 @@ def _paths(home: Path) -> dict[str, Path]:
     }
 
 
+# Journals written before counting 2 measured each new generation's first wake as if the
+# Body's counters had restarted. They do not: a generation is the same Body (same soul)
+# after rebirth, and its counters carry on. Those journals are repaired when read.
+COUNTING = 2
+
+
 def read_journal(home: str | Path) -> dict[str, Any]:
     f = Path(home) / JOURNAL
     if not f.exists():
-        return {"identity": None, "born_at": None, "wakes": []}
-    return json.loads(f.read_text(encoding="utf-8"))
+        return {"identity": None, "born_at": None, "wakes": [], "counting": COUNTING}
+    return _repair(json.loads(f.read_text(encoding="utf-8")))
+
+
+def _same_body(prev: dict[str, Any] | None, now: dict[str, Any]) -> bool:
+    """True when two wakes' vitals come from one living Body, whatever its generation.
+
+    Rebirth (a new generation) keeps the Body's memory and its counters; only a new
+    birth, with a new soul, starts them from zero.
+    """
+    if not prev or prev.get("identity") != now.get("identity"):
+        return False
+    a, b = prev.get("soul_id"), now.get("soul_id")
+    return a == b if (a and b) else prev.get("generation") == now.get("generation")
+
+
+def _this_wake(prev_v: dict[str, Any] | None, vitals: dict[str, Any]) -> dict[str, Any]:
+    """What one wake did: the growth of the Body's counters since the wake before."""
+    same = _same_body(prev_v, vitals)
+
+    def delta(key: str) -> float:
+        now = vitals.get(key, 0) or 0
+        before = (prev_v.get(key, 0) or 0) if same else 0
+        return round(now - before, 4) if now >= before else now
+
+    handled = delta("issues_labelled") + delta("issues_closed")
+    brain_calls = delta("brain_calls")
+    return {
+        "issues_handled": handled,
+        "issues_read": delta("issues_seen"),
+        "issues_sorted": delta("issues_labelled"),
+        "brain_calls": brain_calls,
+        "reflex_hits": delta("reflex_hits"),
+        "work_energy": delta("work_energy"),
+        "brain_calls_per_issue": round(brain_calls / handled, 4) if handled else None,
+        "energy_per_issue": round(delta("work_energy") / handled, 4) if handled else None,
+    }
+
+
+def _repair(journal: dict[str, Any]) -> dict[str, Any]:
+    """Recount an older journal's wakes from their vitals (see COUNTING)."""
+    if journal.get("counting") == COUNTING:
+        return journal
+    prev_v = None
+    for w in journal.get("wakes", []):
+        if "vitals" not in w:
+            continue
+        w["this_wake"] = _this_wake(prev_v, w["vitals"])
+        prev_v = w["vitals"]
+    lived = [w for w in journal.get("wakes", []) if "vitals" in w]
+    journal["totals"] = _totals_from(lived)
+    journal["baseline"] = leaner_by_day(lived)["first_working_day"]
+    journal["counting"] = COUNTING
+    return journal
 
 
 def _vitals(rep: dict[str, Any]) -> dict[str, Any]:
@@ -119,16 +177,7 @@ def wake(
     vitals = _vitals(rep)
 
     prev = next((w for w in reversed(journal["wakes"]) if "vitals" in w), None)
-    prev_v = prev["vitals"] if prev else {}
-    same_body = prev_v.get("identity") == vitals["identity"] and prev_v.get("generation") == vitals["generation"]
-
-    def delta(key: str) -> float:
-        now = vitals[key]
-        before = prev_v.get(key, 0) if same_body else 0
-        return round(now - before, 4) if now >= before else now
-
-    handled = delta("issues_labelled") + delta("issues_closed")
-    brain_calls = delta("brain_calls")
+    this_wake = _this_wake(prev["vitals"] if prev else None, vitals)
     record = {
         "wake": len(journal["wakes"]) + 1,
         "at": when,
@@ -136,23 +185,16 @@ def wake(
         "born": not resume,
         "ticks": int(runner.kernel.tick) - tick_before,
         "vitals": vitals,
-        "this_wake": {
-            "issues_handled": handled,
-            "issues_sorted": delta("issues_labelled"),
-            "brain_calls": brain_calls,
-            "reflex_hits": delta("reflex_hits"),
-            "work_energy": delta("work_energy"),
-            "brain_calls_per_issue": round(brain_calls / handled, 4) if handled else None,
-            "energy_per_issue": round(delta("work_energy") / handled, 4) if handled else None,
-        },
+        "this_wake": this_wake,
     }
     totals = journal.get("totals") or _totals_from(
         [w for w in journal["wakes"] if "vitals" in w])
     journal["totals"] = {
-        "issues_read": totals["issues_read"] + int(delta("issues_seen")),
-        "issues_sorted": totals["issues_sorted"] + int(delta("issues_labelled")),
-        "issues_handled": totals["issues_handled"] + int(handled),
+        "issues_read": totals["issues_read"] + int(this_wake["issues_read"]),
+        "issues_sorted": totals["issues_sorted"] + int(this_wake["issues_sorted"]),
+        "issues_handled": totals["issues_handled"] + int(this_wake["issues_handled"]),
     }
+    journal["counting"] = COUNTING
     if not resume:
         journal["identity"] = vitals["identity"]
         journal["soul_id"] = vitals["soul_id"]
@@ -212,13 +254,12 @@ def _totals_from(lived: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _lifetime(lived: list[dict[str, Any]], key: str) -> int:
-    """Sum a per-Body counter over a whole life, across rebirths (a counter restarts with a new Body)."""
+    """Sum a per-Body counter over a whole life (a counter restarts only with a newly born Body)."""
     total, prev = 0, None
     for w in lived:
         v = w["vitals"]
         now = int(v.get(key, 0) or 0)
-        same = prev is not None and prev.get("identity") == v.get("identity") and prev.get("generation") == v.get("generation")
-        before = int(prev.get(key, 0) or 0) if same else 0
+        before = int(prev.get(key, 0) or 0) if _same_body(prev, v) else 0
         total += now - before if now >= before else now
         prev = v
     return total

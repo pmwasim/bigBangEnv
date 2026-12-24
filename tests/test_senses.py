@@ -98,14 +98,14 @@ def test_dream_answers_import_from_a_file(tmp_path, monkeypatch):
 
 def test_failed_builds_are_felt_as_symptoms(tmp_path):
     runs = {"workflow_runs": [
-        {"id": 49113893807, "name": "ci", "head_branch": "main", "head_sha": "abcdef123",
-         "run_number": 77, "head_commit": {"message": "Break things\n\nlong body"}},
+        {"id": 49113893807, "name": "ci", "workflow_id": 1, "head_branch": "main", "head_sha": "abcdef123",
+         "run_number": 77, "conclusion": "failure", "head_commit": {"message": "Break things\n\nlong body"}},
         {"id": "not-a-number"},
     ]}
 
     def fetch(url, headers):
         if "/actions/runs" in url:
-            assert "status=failure" in url
+            assert "status=completed" in url
             return runs
         return []
 
@@ -118,6 +118,30 @@ def test_failed_builds_are_felt_as_symptoms(tmp_path):
     seen = sense_github(tmp_path, "o/r", fetch=fetch)
     assert seen["failed_runs"] == 1 and seen["new"] == 1
     assert sense_github(tmp_path, "o/r", fetch=fetch)["new"] == 0  # felt once
+
+
+def test_pain_heals_when_a_later_run_passes_or_the_branch_is_gone():
+    def run(i, wf, branch, conclusion):
+        return {"id": i, "name": f"wf{wf}", "workflow_id": wf, "head_branch": branch,
+                "head_sha": "abc1234", "run_number": i, "conclusion": conclusion}
+
+    runs = {"workflow_runs": [  # newest first, as the API returns them
+        run(9, 1, "main", "success"),       # main's ci fixed ...
+        run(8, 1, "main", "failure"),       # ... so this older failure has healed
+        run(7, 2, "main", "failure"),       # wf2 on main is failing now: real pain
+        run(6, 1, "old-branch", "failure"), # its branch was deleted: healed
+        run(5, 1, "dev", "cancelled"),      # not a failure
+    ]}
+
+    def fetch(url, headers):
+        if "/actions/runs" in url:
+            return runs
+        if "/branches" in url:
+            return [{"name": "main"}, {"name": "dev"}]
+        return []
+
+    symptoms = github_failed_runs("o/r", fetch=fetch)
+    assert [s["title"] for s in symptoms] == ["Build failed: wf2 on main"]
 
 
 def test_a_numb_build_sense_does_not_blind_the_body(tmp_path):
