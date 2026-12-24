@@ -126,13 +126,15 @@ class AgenticCrew:
                 def _handle(gnode: GraphNode, g: ExecutionGraph, board: SwarmBoard) -> Dict[str, Any]:
                     if t.runner is not None:
                         return t.runner(t, g, board)
+                    # No runner: nothing was done, so the report must not call it real (ADR-0039).
                     return {
                         "ok": True,
                         "crew": self.name,
                         "agent": t.agent.role,
                         "task_id": t.task_id,
                         "expected_output": t.expected_output,
-                        "summary": f"[{t.agent.role}] {t.description}",
+                        "summary": f"Simulated [{t.agent.role}] (no runner attached; nothing was done): {t.description}",
+                        "simulated": True,
                     }
 
                 return _handle
@@ -152,11 +154,17 @@ class AgenticCrew:
                     depends_on=leaf_deps,
                 )
             )
+            # The manager only checks that the tasks before it completed; it is real only
+            # when at least one of them did real work.
+            real_work = any(t.runner is not None for t in self.tasks)
             handlers[mgr_id] = lambda n, g, b: {
                 "ok": True,
                 "crew": self.name,
                 "agent": "Crew Manager",
-                "summary": f"Hierarchical manager validated {len(self.tasks)} task(s) for {g.goal}",
+                "summary": (f"Hierarchical manager validated {len(self.tasks)} task(s) for {g.goal}"
+                            if real_work else
+                            f"Simulated sign-off (no task had a runner; nothing was done) for {g.goal}"),
+                **({} if real_work else {"simulated": True}),
             }
 
         graph.validate()

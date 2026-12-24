@@ -493,7 +493,9 @@ class MyelinCompiler(Cell):
                 iid = str(s.payload["id"])
                 sig_id = s.payload.get("sig_id")
                 if sig_id is not None:
-                    body_sig = hash(s.payload.get("body", "")[:100]) % 10_000_000
+                    # stable across processes: a Body that sleeps between wakes must recognise
+                    # a body it saw before (Python's hash() of a str changes every process)
+                    body_sig = stable_sig_id(s.payload.get("body", "")[:100]) % 10_000_000
                     if len(self.memory["issue_meta"]) >= 512:
                         oldest = next(iter(self.memory["issue_meta"]))
                         del self.memory["issue_meta"][oldest]

@@ -10,8 +10,9 @@ the public REST API with an optional read-only token, writes one file per
 issue it has not seen before (``senses/issues/<number>.json``), and never
 writes back to GitHub. Acting on the world stays a separate, later step.
 
-The second sense is pain: a failed workflow run in the same repository
-becomes a symptom the Body notices, under an id far above any issue number.
+The second sense is pain: a workflow that is failing now in the same repository
+becomes a symptom the Body notices, under an id far above any issue number. A
+failure that a later run fixed, or one on a branch that is gone, has healed.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ MAX_TITLE = 300
 MAX_BODY = 8000
 MAX_PAGES = 5
 PER_PAGE = 100
-RUNS_PER_LOOK = 30
+RUNS_PER_LOOK = 100
 # Symptoms (failed runs) live above every plausible issue number and below 2**31.
 SYMPTOM_BASE = 1_500_000_000
 SYMPTOM_SPAN = 600_000_000
@@ -100,14 +101,42 @@ def deposit(home: str | os.PathLike, issues: Iterable[dict]) -> int:
     return new
 
 
+def _pages(fetch: Fetch, url: str, headers: dict, key: str | None) -> list:
+    """Read up to MAX_PAGES pages of a list endpoint (``key`` names the list in an object answer)."""
+    items: list = []
+    for page in range(1, MAX_PAGES + 1):
+        data = fetch(f"{url}&page={page}", headers)
+        chunk = data.get(key, []) if (key and isinstance(data, dict)) else data
+        if not isinstance(chunk, list) or not chunk:
+            break
+        items.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return items
+
+
 def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | None = None,
                        limit: int = RUNS_PER_LOOK) -> list[dict]:
-    """Recent failed workflow runs as symptoms: ``{id, title, body}`` with a high id."""
+    """Workflows that are failing *now*, as symptoms: ``{id, title, body}`` with a high id.
+
+    Pain heals. Only the newest finished run of each workflow on each branch counts: a
+    failure followed by a success is healed, and so is a failure on a branch that no
+    longer exists (a lost limb). Runs come newest first from the API.
+    """
     _check_repo(repo)
     fetch = fetch or _http_json
-    url = f"{API}/repos/{repo}/actions/runs?status=failure&per_page={limit}"
-    data = fetch(url, _headers(token))
-    runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
+    headers = _headers(token)
+    # The hourly heartbeat fills the run list fast, so look back several pages: a workflow
+    # that last ran days ago and failed is still failing.
+    runs = _pages(fetch, f"{API}/repos/{repo}/actions/runs?status=completed&per_page={limit}",
+                  headers, "workflow_runs")
+    try:
+        listed = _pages(fetch, f"{API}/repos/{repo}/branches?per_page=100", headers, None)
+    except OSError:
+        listed = []
+    # A repository always has a branch; an empty answer means the look failed, not "none left".
+    living = {str(b.get("name")) for b in listed if isinstance(b, dict)} or None
+    newest: set[tuple[str, str]] = set()
     found: list[dict] = []
     for run in runs:
         if not isinstance(run, dict):
@@ -117,6 +146,14 @@ def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | No
             continue
         name = str(run.get("name") or "workflow")
         branch = str(run.get("head_branch") or "?")
+        key = (str(run.get("workflow_id") or name), branch)
+        if run.get("conclusion") not in ("success", "failure"):
+            continue  # cancelled, skipped or timed out runs neither hurt nor heal
+        if key in newest:
+            continue  # an older run of a workflow whose newest run was already judged
+        newest.add(key)
+        if run.get("conclusion") != "failure" or (living is not None and branch not in living):
+            continue
         sha = str(run.get("head_sha") or "")[:7]
         commit = run.get("head_commit") if isinstance(run.get("head_commit"), dict) else {}
         message = str(commit.get("message") or "").splitlines()[0:1]
