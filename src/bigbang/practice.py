@@ -193,7 +193,7 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
         fresh, fetch_error = [], type(exc).__name__
     for issue in fresh:
         answers[str(issue["id"])] = {"answer": issue["answer"], "key": _key(issue["title"], issue["body"]),
-                                     "title": issue["title"], "body": issue["body"][:2000]}
+                                     "title": issue["title"], "body": issue["body"]}
         card["cursor"] = max(card.get("cursor") or "", issue["created_at"]) or card.get("cursor")
     # Only id, title and body reach the Body; the answer stays outside its senses.
     deposit(home, [{"id": i["id"], "title": i["title"], "body": i["body"]} for i in fresh])
@@ -204,6 +204,8 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
 
     labels = _ledger_labels(home)
     scored = set(card.get("scored", []))
+    # An issue can reach the brain in one wake and be sorted in a later one: remember who was asked.
+    asked = watched.asked | set(card.get("asked_pending", []))
     rule = rule or RuleBrain()
     row = {"wake": len(card["wakes"]) + 1, "at": record.get("at"), "fetched": len(fresh),
            "n": 0, "correct": 0, "brain": 0, "brain_correct": 0, "learned": 0, "learned_correct": 0,
@@ -216,7 +218,7 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
         a = answers[iid]
         given = labels[iid][0]
         right = given == a["answer"]
-        if a["key"] in watched.asked:
+        if a["key"] in asked:
             path = "brain"
         elif _static(a["title"], a["body"]) is not None:
             path = "instinct"
@@ -232,6 +234,7 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
         scored.add(iid)
     row["brain_calls"] = len(watched.asked)
     card["scored"] = sorted(scored, key=int)
+    card["asked_pending"] = sorted({answers[i]["key"] for i in answers if i not in scored} & asked)
     if record.get("skipped") is None:
         card["wakes"].append(row)
     card["verdict"] = judge(card["wakes"], now=record.get("at"))

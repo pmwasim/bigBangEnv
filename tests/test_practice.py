@@ -97,6 +97,33 @@ def test_a_trial_learns_repeating_work_and_is_judged(tmp_path, monkeypatch):
     assert practice.practice_wake(tmp_path, fetch=fetch)["skipped"] == "trial over"
 
 
+def test_long_bodies_are_credited_to_the_brain_and_baselines_see_all_of_it(tmp_path):
+    tail = "x" * 3000 + " it crashes with a traceback"
+    items = [_item(n, f"Thing number {n} odd", f"{tail} {n}", ["Bug"], f"2026-09-{n:02d}T00:00:00Z")
+             for n in range(1, 4)]
+    row = practice.practice_wake(tmp_path, fetch=fake_search(items), ticks=40)["practice_wake"]
+    assert row["n"] == 3 and row["brain"] == 3 and row["learned"] == 0
+    assert row["rule_correct"] == 3  # the keyword sits past character 2,000
+
+
+def test_an_issue_asked_in_one_wake_and_sorted_later_counts_as_brain(tmp_path):
+    items = [_item(1, "Some odd title", "body", ["Bug"], "2026-09-01T00:00:00Z")]
+    key = practice._key("Some odd title", "body")
+    (tmp_path / "practice").mkdir()
+    (tmp_path / "practice" / "scorecard.json").write_text(json.dumps(
+        {"trial": practice.TRIAL["name"], "wakes": [], "asked_pending": [key]}))
+
+    class Silent:
+        name = "rule"
+        cost = 5.0
+
+        def classify(self, title, body, labels):
+            return practice.RuleBrain().classify(title, body, labels)
+
+    out = practice.practice_wake(tmp_path, fetch=fake_search(items), ticks=40, brain=Silent())
+    assert out["practice_wake"]["brain"] == 1
+
+
 def test_practice_brain_never_gets_the_claude_key():
     seen = {}
 
