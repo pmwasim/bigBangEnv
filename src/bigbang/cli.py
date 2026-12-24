@@ -515,6 +515,18 @@ def cmd_senses(args: argparse.Namespace) -> int:
         return 1
     return 0
 
+def cmd_practice(args: argparse.Namespace) -> int:
+    from . import practice
+
+    if args.action == "status":
+        _print(practice.status(args.home))
+        return 0
+    token = os.environ.get(args.token_env) if args.token_env else None
+    brain = practice.make_practice_brain(args.home) if args.brain == "living" else None
+    _print(practice.practice_wake(args.home, brain=brain, token=token, ticks=args.ticks, host=args.host))
+    return 0
+
+
 def cmd_observatory(args: argparse.Namespace) -> int:
     import signal
     import threading
@@ -768,6 +780,16 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--token-env", default="GITHUB_TOKEN",
                     help="environment variable holding a read-only token (optional)")
     se.set_defaults(func=cmd_senses)
+
+    pc = sub.add_parser("practice", help="practice on a public project's already-sorted issues (read-only trial)")
+    pc.add_argument("action", choices=["wake", "status"])
+    pc.add_argument("--home", default="./practice-home", help="the practice Body's own home (never the real one)")
+    pc.add_argument("--ticks", type=int, default=120)
+    pc.add_argument("--brain", default="rule", choices=["rule", "living"],
+                    help="living: the free brains only (Workers AI, local model, rules); never Claude")
+    pc.add_argument("--host", default="local")
+    pc.add_argument("--token-env", default="GITHUB_TOKEN", help="environment variable holding a read-only token")
+    pc.set_defaults(func=cmd_practice)
 
     obs = sub.add_parser("observatory", help="serve the Living World Observatory web UI and API")
     obs.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")

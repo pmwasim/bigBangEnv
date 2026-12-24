@@ -81,6 +81,8 @@ jobs:
     timeout-minutes: 20
     env:
       HOME_DIR: ${{ github.workspace }}/.bigbang-home
+      # The practice Body (ADR-0043): a separate home, journal and count, never the real life.
+      PRACTICE_HOME: ${{ github.workspace }}/.bigbang-practice
       TICKS: ${{ github.event.inputs.ticks || '120' }}
       # The owner's life page (behind Cloudflare Access); a repository variable overrides it.
       DASHBOARD_URL: ${{ vars.BIGBANG_DASHBOARD_URL || 'https://bigbang-life.pmwasim-account.workers.dev' }}
@@ -143,6 +145,26 @@ jobs:
           bigbang life wake --home "$HOME_DIR" --brain living --host github --ticks "$TICKS" > "$RUNNER_TEMP/wake.json"
           python -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({'vitals': r.get('vitals'), 'this_wake': r.get('this_wake')}, indent=2, sort_keys=True))" "$RUNNER_TEMP/wake.json"
 
+      - name: Practice remembers (restore the practice home; read-only trial, ADR-0043)
+        if: github.repository == 'pmwasim/bigBangEnv'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .bigbang-practice
+          key: bigbang-practice-${{ github.run_id }}
+          restore-keys: bigbang-practice-
+
+      - name: Practice wake (no Claude key is given to this step)
+        if: github.repository == 'pmwasim/bigBangEnv'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          bigbang practice wake --home "$PRACTICE_HOME" --brain living --host github > "$RUNNER_TEMP/practice-wake.json"
+          python -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({'practice_wake': r.get('practice_wake'), 'verdict': (r.get('summary') or {}).get('verdict')}, indent=2, sort_keys=True))" "$RUNNER_TEMP/practice-wake.json"
+
       - name: Reflect (does it wake leaner? shown on the run page)
         if: always()
         run: |
@@ -150,6 +172,10 @@ jobs:
             echo "### Life so far"
             echo '```json'
             bigbang life status --home "$HOME_DIR" || echo '{"status": "no life yet"}'
+            echo '```'
+            echo "### Practice trial (a separate Body; not counted in the life above)"
+            echo '```json'
+            bigbang practice status --home "$PRACTICE_HOME" || echo '{"status": "no practice yet"}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -160,15 +186,21 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           bigbang life status --home "$HOME_DIR" > "$RUNNER_TEMP/status.json"
-          python - "$RUNNER_TEMP/status.json" "$RUNNER_TEMP/wake.json" "$RUNNER_TEMP/payload.json" <<'PY'
+          bigbang practice status --home "$PRACTICE_HOME" > "$RUNNER_TEMP/practice.json" || true
+          python - "$RUNNER_TEMP/status.json" "$RUNNER_TEMP/wake.json" "$RUNNER_TEMP/payload.json" "$RUNNER_TEMP/practice.json" <<'PY'
           import json, os, sys
           status = json.load(open(sys.argv[1]))
           try:
               wake = json.load(open(sys.argv[2]))
           except (OSError, ValueError):
               wake = {}
+          try:
+              practice = json.load(open(sys.argv[4]))
+          except (OSError, ValueError):
+              practice = None
           payload = {"status": status,
                      "wake": {"vitals": wake.get("vitals"), "this_wake": wake.get("this_wake")},
+                     "practice": practice,
                      "run": {"url": os.environ["RUN_URL"], "host": "GitHub"}}
           json.dump(payload, open(sys.argv[3], "w"))
           PY
@@ -196,6 +228,13 @@ jobs:
           path: .bigbang-home
           key: bigbang-home-${{ github.run_id }}
 
+      - name: Practice sleeps (its own cache, apart from the real home)
+        if: always() && github.repository == 'pmwasim/bigBangEnv' && hashFiles('.bigbang-practice/practice/scorecard.json') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: .bigbang-practice
+          key: bigbang-practice-${{ github.run_id }}
+
       - name: Share what it could not settle
         if: always()
         uses: actions/upload-artifact@v7
@@ -204,5 +243,6 @@ jobs:
           path: |
             .bigbang-home/life.json
             .bigbang-home/dreams/pending.jsonl
+            .bigbang-practice/practice/scorecard.json
           if-no-files-found: ignore
           retention-days: 30

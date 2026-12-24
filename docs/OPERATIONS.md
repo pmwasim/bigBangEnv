@@ -85,6 +85,8 @@ The swarm can do one real piece of work: `bigbang swarm --mode release --real-te
 
 `life status` groups wakes by UTC day (brain calls and energy per issue handled) and sets `leaner` to true once the latest working day costs less per issue than the first. The heartbeat writes it to each run's summary page.
 
+After the real wake, the same job wakes a separate practice Body (ADR-0043): `bigbang practice wake --home .bigbang-practice --brain living` reads up to 20 already-labelled closed issues of `pandas-dev/pandas` (read-only), hides the labels, lets the practice Body sort them on the free brains only, and marks its work against the hidden labels and two baselines that never learn. `bigbang practice status` prints the scorecard. The practice Body has its own home, journal and cache and is never counted in the life. The pass and fail rules are in `docs/experiments/practice-trial.md`.
+
 The heartbeat also posts the life status to the Cloudflare life dashboard (`deploy/cloudflare/life-dashboard/`), proving itself with a GitHub OIDC token instead of a shared secret. It posts to the owner's dashboard by default; the repository variable `BIGBANG_DASHBOARD_URL` overrides the address. See ADR-0037.
 
 ## Incident playbook
