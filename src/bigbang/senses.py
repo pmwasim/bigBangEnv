@@ -101,6 +101,20 @@ def deposit(home: str | os.PathLike, issues: Iterable[dict]) -> int:
     return new
 
 
+def _pages(fetch: Fetch, url: str, headers: dict, key: str | None) -> list:
+    """Read up to MAX_PAGES pages of a list endpoint (``key`` names the list in an object answer)."""
+    items: list = []
+    for page in range(1, MAX_PAGES + 1):
+        data = fetch(f"{url}&page={page}", headers)
+        chunk = data.get(key, []) if (key and isinstance(data, dict)) else data
+        if not isinstance(chunk, list) or not chunk:
+            break
+        items.extend(chunk)
+        if len(chunk) < 100:
+            break
+    return items
+
+
 def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | None = None,
                        limit: int = RUNS_PER_LOOK) -> list[dict]:
     """Workflows that are failing *now*, as symptoms: ``{id, title, body}`` with a high id.
@@ -112,15 +126,16 @@ def github_failed_runs(repo: str, token: str | None = None, *, fetch: Fetch | No
     _check_repo(repo)
     fetch = fetch or _http_json
     headers = _headers(token)
-    url = f"{API}/repos/{repo}/actions/runs?status=completed&per_page={limit}"
-    data = fetch(url, headers)
-    runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
+    # The hourly heartbeat fills the run list fast, so look back several pages: a workflow
+    # that last ran days ago and failed is still failing.
+    runs = _pages(fetch, f"{API}/repos/{repo}/actions/runs?status=completed&per_page={limit}",
+                  headers, "workflow_runs")
     try:
-        listed = fetch(f"{API}/repos/{repo}/branches?per_page=100", headers)
+        listed = _pages(fetch, f"{API}/repos/{repo}/branches?per_page=100", headers, None)
     except OSError:
-        listed = None
-    living = ({str(b.get("name")) for b in listed if isinstance(b, dict)}
-              if isinstance(listed, list) and listed else None)
+        listed = []
+    # A repository always has a branch; an empty answer means the look failed, not "none left".
+    living = {str(b.get("name")) for b in listed if isinstance(b, dict)} or None
     newest: set[tuple[str, str]] = set()
     found: list[dict] = []
     for run in runs:

@@ -144,6 +144,24 @@ def test_pain_heals_when_a_later_run_passes_or_the_branch_is_gone():
     assert [s["title"] for s in symptoms] == ["Build failed: wf2 on main"]
 
 
+def test_pain_looks_back_past_a_full_page_of_heartbeat_runs():
+    beats = [{"id": 1000 + i, "name": "heartbeat", "workflow_id": 9, "head_branch": "main",
+              "conclusion": "success"} for i in range(100)]
+    ci = {"id": 5, "name": "ci", "workflow_id": 1, "head_branch": "main", "conclusion": "failure",
+          "head_sha": "abc1234", "run_number": 5}
+    branch_pages = {1: [{"name": f"b{i}"} for i in range(99)] + [{"name": "main"}], 2: [{"name": "late"}]}
+
+    def fetch(url, headers):
+        page = int(url.rsplit("page=", 1)[1])
+        if "/actions/runs" in url:
+            return {"workflow_runs": beats if page == 1 else [ci] if page == 2 else []}
+        if "/branches" in url:
+            return branch_pages.get(page, [])
+        return []
+
+    assert [s["title"] for s in github_failed_runs("o/r", fetch=fetch)] == ["Build failed: ci on main"]
+
+
 def test_a_numb_build_sense_does_not_blind_the_body(tmp_path):
     def fetch(url, headers):
         if "/actions/runs" in url:
