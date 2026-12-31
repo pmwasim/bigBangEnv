@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from . import life
-from .body import FastSpineReflex, stable_sig_id
 from .brains import RuleBrain, Thought
 from .senses import API, MAX_BODY, MAX_TITLE, Fetch, _check_repo, _headers, _http_json, deposit
 
@@ -183,27 +182,21 @@ def _write(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
-def _compiled(home: Path) -> dict[str, dict[str, Any]]:
-    """The Body's learned reflexes, as its saved state holds them (empty before birth)."""
+def _reflex_memory(home: Path) -> dict[str, Any]:
+    """The learned-reflex cell's memory, as the Body's saved state holds it (empty before birth)."""
     snap = _read(life._paths(home)["state"] / "snapshot.json", {})
     cell = ((snap.get("cells") or {}).get("perception.reflex") or {}) if isinstance(snap, dict) else {}
-    compiled = (cell.get("memory") or {}).get("compiled") or {}
-    return {str(k): v for k, v in compiled.items() if isinstance(v, dict)}
+    memory = cell.get("memory") if isinstance(cell, dict) else None
+    return memory if isinstance(memory, dict) else {}
 
 
-def _learned(title: str, given: str, compiled: dict[str, dict[str, Any]], fired: dict[str, int]) -> bool:
-    """True when a learned reflex for this title's signature fired this wake with this label."""
-    sig = FastSpineReflex.extract_signature(title)
-    if not sig:
-        return False
-    sid = str(stable_sig_id(sig))
-    rule = compiled.get(sid)
-    if not rule or rule.get("shadow") or rule.get("sig") != sig or rule.get("label") != given:
-        return False
-    if fired.get(sid, 0) <= 0:
-        return False
-    fired[sid] -= 1
-    return True
+def _fired(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
+    """The issues that a learned reflex itself sorted between two saved states."""
+    n = int(after.get("compiled_hits", 0)) - int(before.get("compiled_hits", 0))
+    log = after.get("compiled_log") or []
+    if n <= 0 or not isinstance(log, list):
+        return set()
+    return {str(i) for i in log[-n:]}
 
 
 def _ledger_labels(home: Path) -> dict[str, list[str]]:
@@ -247,11 +240,10 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
     _write(p["answers"], answers)
 
     watched = WatchedBrain(brain if brain is not None else RuleBrain())
-    hits_before = {sid: r.get("hits", 0) for sid, r in _compiled(home).items()}
+    reflex_before = _reflex_memory(home)
     record = life.wake(home, ticks=ticks, brain=watched, at=at, host=host)
-    compiled = _compiled(home)
-    # How many times each learned reflex fired in this wake: only these can be "learned".
-    fired = {sid: r.get("hits", 0) - hits_before.get(sid, 0) for sid, r in compiled.items()}
+    # The issues a learned reflex sorted in this wake, by issue: only these can be "learned".
+    fired = _fired(reflex_before, _reflex_memory(home))
 
     labels = _ledger_labels(home)
     scored = set(card.get("scored", []))
@@ -273,7 +265,7 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
             path = "brain"
         elif _static(a["title"], a["body"]) is not None:
             path = "instinct"
-        elif _learned(a["title"], given, compiled, fired):
+        elif iid in fired:
             path = "learned"
         else:
             # Sorted with no brain and no learned reflex: a quick keyword hint, or a hold when

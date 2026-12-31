@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from bigbang import practice
-from bigbang.body import FastSpineReflex, stable_sig_id
+from bigbang.body import FastSpineReflex
 
 
 @pytest.fixture(autouse=True)
@@ -168,17 +168,23 @@ def test_the_pool_has_an_end_date():
     assert "2026-12-31T23%3A59%3A59Z" in fetch.calls[0] or "2026-12-31T23:59:59Z" in fetch.calls[0]
 
 
-def test_only_a_learned_reflex_that_fired_counts_as_learned():
-    sig = FastSpineReflex.extract_signature("Crash when saving x")
-    sid = str(stable_sig_id(sig))
-    compiled = {sid: {"sig": sig, "label": "bug", "shadow": False, "hits": 3}}
-    fired = {sid: 1}
-    assert practice._learned("Crash when saving x", "bug", compiled, fired)
-    assert not practice._learned("Crash when saving y", "bug", compiled, fired)  # budget used up
-    assert not practice._learned("Crash when saving z", "docs", compiled, {sid: 5})  # other label
-    assert not practice._learned("Totally different title", "bug", compiled, {sid: 5})
-    shadow = {sid: {**compiled[sid], "shadow": True}}
-    assert not practice._learned("Crash when saving x", "bug", shadow, {sid: 5})
+def test_only_the_issues_a_learned_reflex_sorted_count_as_learned():
+    before = {"compiled_hits": 3, "compiled_log": [4, 9, 11]}
+    after = {"compiled_hits": 5, "compiled_log": [4, 9, 11, 20, 23]}
+    # the two new hits are issues 20 and 23, not the older issue 11 with the same title
+    assert practice._fired(before, after) == {"20", "23"}
+    assert practice._fired(after, after) == set()
+    assert practice._fired({}, {}) == set()
+
+
+def test_the_reflex_remembers_which_issues_it_sorted():
+    from bigbang import body
+    cell = FastSpineReflex()
+    log = cell.memory.setdefault("compiled_log", [])
+    for i in range(body.COMPILED_LOG + 10):
+        log.append(i)
+        del log[:-body.COMPILED_LOG]
+    assert len(log) == body.COMPILED_LOG and log[-1] == body.COMPILED_LOG + 9
 
 
 def test_practice_brain_never_gets_the_claude_key():

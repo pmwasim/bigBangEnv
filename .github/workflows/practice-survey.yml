@@ -40,7 +40,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SUPPLY: ${{ github.event.inputs.supply || '2025-01:2026-08' }}
           CALIBRATE: ${{ github.event.inputs.calibrate || '2024-01:2024-12' }}
-        run: python3 scripts/practice_survey.py --supply "$SUPPLY" --calibrate "$CALIBRATE" | tee "$RUNNER_TEMP/survey.json"
+        run: set -o pipefail; python3 scripts/practice_survey.py --supply "$SUPPLY" --calibrate "$CALIBRATE" | tee "$RUNNER_TEMP/survey.json"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
