@@ -199,6 +199,13 @@ def _fired(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
     return {str(i) for i in log[-n:]}
 
 
+def _unattributed(before: dict[str, Any], after: dict[str, Any]) -> int:
+    """Learned sorts in a wake that the reflex's short record no longer holds (expected: 0)."""
+    n = int(after.get("compiled_hits", 0)) - int(before.get("compiled_hits", 0))
+    log = after.get("compiled_log") or []
+    return max(0, n - (len(log) if isinstance(log, list) else 0))
+
+
 def _ledger_labels(home: Path) -> dict[str, list[str]]:
     ledger = _read(life._paths(home)["state"] / "ledger.json", {"issues": {}})
     out: dict[str, list[str]] = {}
@@ -243,7 +250,9 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
     reflex_before = _reflex_memory(home)
     record = life.wake(home, ticks=ticks, brain=watched, at=at, host=host)
     # The issues a learned reflex sorted in this wake, by issue: only these can be "learned".
-    fired = _fired(reflex_before, _reflex_memory(home))
+    reflex_after = _reflex_memory(home)
+    fired = _fired(reflex_before, reflex_after)
+    unattributed = _unattributed(reflex_before, reflex_after)
 
     labels = _ledger_labels(home)
     scored = set(card.get("scored", []))
@@ -255,6 +264,9 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
            "instinct": 0, "other": 0, "rule_correct": 0, "majority_correct": 0, "brain_calls": 0}
     if fetch_error:
         row["fetch_error"] = fetch_error
+    if unattributed:
+        # More learned sorts than the record holds: shown on the row rather than counted silently.
+        row["learned_unattributed"] = unattributed
     for iid in sorted(answers, key=int):
         if iid in scored or not labels.get(iid):
             continue

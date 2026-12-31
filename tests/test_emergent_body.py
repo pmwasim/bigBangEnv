@@ -129,7 +129,9 @@ def test_body_sleep_rem_bloodstream_and_wake():
     assert "9" not in ledger.data["issues"]
 
 
-def test_body_m2_myelination_and_poison_resistance():
+def test_body_m2_myelination_and_poison_resistance(monkeypatch):
+    from bigbang import body as body_module
+    monkeypatch.setattr(body_module, "COMPILED_LOG", 3)
     kernel, ledger, genome, organs = build_body({
         "role": "triage",
         "reasoner_fuel": 5000.0,
@@ -161,6 +163,10 @@ def test_body_m2_myelination_and_poison_resistance():
     assert "database timeout" in compiled_sigs
     assert "urgent admin" not in compiled_sigs
     assert reflex_mem["compiled_hits"] > 0
+    # the reflex keeps a short record of the issues it sorted itself, newest last, trimmed to its cap
+    log = reflex_mem["compiled_log"]
+    assert len(log) == min(reflex_mem["compiled_hits"], 3)
+    assert all(1 <= i <= 14 and ledger.data["issues"][str(i)]["labels"] for i in log)
     assert ledger.data["issues"]["1"]["closed"] is False
 
     rep = body_report(kernel, ledger, genome, organs)

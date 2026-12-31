@@ -177,14 +177,12 @@ def test_only_the_issues_a_learned_reflex_sorted_count_as_learned():
     assert practice._fired({}, {}) == set()
 
 
-def test_the_reflex_remembers_which_issues_it_sorted():
-    from bigbang import body
-    cell = FastSpineReflex()
-    log = cell.memory.setdefault("compiled_log", [])
-    for i in range(body.COMPILED_LOG + 10):
-        log.append(i)
-        del log[:-body.COMPILED_LOG]
-    assert len(log) == body.COMPILED_LOG and log[-1] == body.COMPILED_LOG + 9
+def test_more_hits_than_the_record_holds_are_reported_not_hidden():
+    before = {"compiled_hits": 0, "compiled_log": []}
+    after = {"compiled_hits": 5, "compiled_log": [7, 8, 9]}
+    assert practice._fired(before, after) == {"7", "8", "9"}
+    assert practice._unattributed(before, after) == 2
+    assert practice._unattributed(before, {"compiled_hits": 3, "compiled_log": [7, 8, 9]}) == 0
 
 
 def test_practice_brain_never_gets_the_claude_key():
