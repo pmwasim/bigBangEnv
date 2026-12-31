@@ -74,8 +74,11 @@ def sorted_items(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 class Oracle:
+    """Always the maintainers' answer. Costs about what one Workers AI question costs the Body
+    (1,000 to 2,000 tokens at 0.5 energy per 1,000), so the Body's energy runs as in a real wake."""
+
     name = "oracle"
-    cost = 5.0
+    cost = 1.0
 
     def __init__(self, answers: dict[str, str]):
         self.answers = answers
@@ -93,14 +96,16 @@ def replay(stream: list[dict[str, Any]], *, variant: str = "two-words") -> dict[
 
     def fetch(url: str, headers: dict) -> dict:
         q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-        since = q["q"][0].split("created:>=")[1]
+        window = q["q"][0].split("created:")[1]
+        since, until = window.split("..") if ".." in window else (window.lstrip(">="), "9999")
         page = int(q["page"][0])
-        chosen = [i for i in stream if i["created_at"] >= since]
+        chosen = [i for i in stream if since <= i["created_at"] <= until]
         return {"items": chosen[(page - 1) * 100: page * 100]}
 
     saved = dict(practice.TRIAL)
     saved_sig = FastSpineReflex.extract_signature
-    practice.TRIAL.update(created_from=since0, deadline="9999-01-01T00:00:00Z")
+    practice.TRIAL.update(created_from=since0, created_to="9999-12-31T00:00:00Z",
+                          deadline="9999-01-01T00:00:00Z")
     if variant == "lead-word":
         def one_word(title: str) -> str:
             words = [w.strip(".,!?:;()[]{}\"'") for w in title.lower().split()]
@@ -122,6 +127,7 @@ def replay(stream: list[dict[str, Any]], *, variant: str = "two-words") -> dict[
     verdict = practice.judge(card["wakes"], now="9999-01-01T00:00:00Z")
     return {"variant": variant, "issues_used": sum(w["n"] for w in card["wakes"]),
             "stream_size": len(by_created), "learned_per_wake": [w["learned"] for w in card["wakes"]],
+            "other_per_wake": [w.get("other", 0) for w in card["wakes"]],
             "verdict": verdict}
 
 

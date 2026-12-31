@@ -82,7 +82,7 @@ jobs:
     env:
       HOME_DIR: ${{ github.workspace }}/.bigbang-home
       # The practice Body (ADR-0043): a separate home, journal and count, never the real life.
-      PRACTICE_HOME: ${{ github.workspace }}/.bigbang-practice
+      PRACTICE_HOME: ${{ github.workspace }}/.bigbang-practice-2
       TICKS: ${{ github.event.inputs.ticks || '120' }}
       # The owner's life page (behind Cloudflare Access); a repository variable overrides it.
       DASHBOARD_URL: ${{ vars.BIGBANG_DASHBOARD_URL || 'https://bigbang-life.pmwasim-account.workers.dev' }}
@@ -145,14 +145,14 @@ jobs:
           bigbang life wake --home "$HOME_DIR" --brain living --host github --ticks "$TICKS" > "$RUNNER_TEMP/wake.json"
           python -c "import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({'vitals': r.get('vitals'), 'this_wake': r.get('this_wake')}, indent=2, sort_keys=True))" "$RUNNER_TEMP/wake.json"
 
-      - name: Practice remembers (restore the practice home; read-only trial, ADR-0043)
+      - name: Practice remembers (restore the practice home; read-only trial 2, ADR-0044)
         if: github.repository == 'pmwasim/bigBangEnv'
         continue-on-error: true
         uses: actions/cache/restore@v6
         with:
-          path: .bigbang-practice
-          key: bigbang-practice-${{ github.run_id }}
-          restore-keys: bigbang-practice-
+          path: .bigbang-practice-2
+          key: bigbang-practice2-${{ github.run_id }}
+          restore-keys: bigbang-practice2-
 
       - name: Practice wake (no Claude key is given to this step)
         if: github.repository == 'pmwasim/bigBangEnv'
@@ -231,11 +231,11 @@ jobs:
           key: bigbang-home-${{ github.run_id }}
 
       - name: Practice sleeps (its own cache, apart from the real home)
-        if: always() && github.repository == 'pmwasim/bigBangEnv' && hashFiles('.bigbang-practice/practice/scorecard.json') != ''
+        if: always() && github.repository == 'pmwasim/bigBangEnv' && hashFiles('.bigbang-practice-2/practice/scorecard.json') != ''
         uses: actions/cache/save@v6
         with:
-          path: .bigbang-practice
-          key: bigbang-practice-${{ github.run_id }}
+          path: .bigbang-practice-2
+          key: bigbang-practice2-${{ github.run_id }}
 
       - name: Share what it could not settle
         if: always()
@@ -245,6 +245,6 @@ jobs:
           path: |
             .bigbang-home/life.json
             .bigbang-home/dreams/pending.jsonl
-            .bigbang-practice/practice/scorecard.json
+            .bigbang-practice-2/practice/scorecard.json
           if-no-files-found: ignore
           retention-days: 30

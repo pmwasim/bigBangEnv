@@ -5,8 +5,17 @@ from __future__ import annotations
 import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from bigbang import practice
-from bigbang.body import FastSpineReflex
+from bigbang.body import FastSpineReflex, stable_sig_id
+
+
+@pytest.fixture(autouse=True)
+def _window(monkeypatch):
+    # The synthetic issues below live in late 2026; give the current trial a window that holds them.
+    monkeypatch.setitem(practice.TRIAL, "created_from", "2026-09-01T00:00:00Z")
+    monkeypatch.setitem(practice.TRIAL, "created_to", "2026-12-31T23:59:59Z")
 
 
 def _item(number, title, body, labels, created):
@@ -21,9 +30,10 @@ def fake_search(items):
         calls.append(url)
         assert url.startswith("https://api.github.com/search/issues?")
         q = parse_qs(urlparse(url).query)
-        since = q["q"][0].split("created:>=")[1]
+        window = q["q"][0].split("created:")[1]
+        since, until = window.split("..") if ".." in window else (window.lstrip(">="), "9999")
         page = int(q["page"][0])
-        chosen = sorted((i for i in items if i["created_at"] >= since), key=lambda i: i["created_at"])
+        chosen = sorted((i for i in items if since <= i["created_at"] <= until), key=lambda i: i["created_at"])
         return {"items": chosen[(page - 1) * 100: page * 100]}
 
     fetch.calls = calls
@@ -132,6 +142,43 @@ def test_a_long_stretch_of_unsorted_issues_does_not_stall_the_search(tmp_path):
     first = practice.practice_wake(tmp_path, fetch=fetch, ticks=20)["practice_wake"]
     second = practice.practice_wake(tmp_path, fetch=fetch, ticks=20)["practice_wake"]
     assert first["fetched"] == 0 and second["fetched"] == 3
+
+
+def test_trial_two_keeps_trial_ones_pass_mark_and_an_older_pool():
+    one, two = practice.TRIALS["practice-1"], practice.TRIALS["practice-2"]
+    for k in ("scored_wakes", "min_scored_wakes", "window", "min_learned_share", "min_learned_accuracy",
+              "min_learned_issues", "max_accuracy_drop", "majority_label", "per_wake", "label_map", "repo"):
+        assert one[k] == two[k], k
+    # its pool ends before trial 1's began, so nothing trial 1 scored can come back
+    # (read from the source: the autouse fixture widens the live dict for the synthetic issues)
+    import inspect
+    src = inspect.getsource(practice)
+    assert '"created_from": "2025-01-01T00:00:00Z",\n    "created_to": "2026-08-31T23:59:59Z"' in src
+    assert "2026-08-31T23:59:59Z" < one["created_from"]
+    assert one["created_from"] == "2026-09-01T00:00:00Z" and one["deadline"] == "2027-01-14T00:00:00Z"
+
+
+def test_the_pool_has_an_end_date():
+    items = [_item(1, "In window", "", ["Bug"], "2026-10-01T00:00:00Z"),
+             _item(2, "Too late", "", ["Bug"], "2027-02-01T00:00:00Z")]
+    fetch = fake_search(items)
+    got = practice.fetch_sorted_issues("pandas-dev/pandas", "2026-09-01T00:00:00Z", fetch=fetch,
+                                       until="2026-12-31T23:59:59Z")
+    assert [i["id"] for i in got] == [1]
+    assert "2026-12-31T23%3A59%3A59Z" in fetch.calls[0] or "2026-12-31T23:59:59Z" in fetch.calls[0]
+
+
+def test_only_a_learned_reflex_that_fired_counts_as_learned():
+    sig = FastSpineReflex.extract_signature("Crash when saving x")
+    sid = str(stable_sig_id(sig))
+    compiled = {sid: {"sig": sig, "label": "bug", "shadow": False, "hits": 3}}
+    fired = {sid: 1}
+    assert practice._learned("Crash when saving x", "bug", compiled, fired)
+    assert not practice._learned("Crash when saving y", "bug", compiled, fired)  # budget used up
+    assert not practice._learned("Crash when saving z", "docs", compiled, {sid: 5})  # other label
+    assert not practice._learned("Totally different title", "bug", compiled, {sid: 5})
+    shadow = {sid: {**compiled[sid], "shadow": True}}
+    assert not practice._learned("Crash when saving x", "bug", shadow, {sid: 5})
 
 
 def test_practice_brain_never_gets_the_claude_key():
