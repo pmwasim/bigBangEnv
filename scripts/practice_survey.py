@@ -43,7 +43,10 @@ def months(span: str) -> list[tuple[str, str]]:
     return out
 
 
-def fetch_month(repo: str, first: str, last: str, token: str | None, pause: float) -> list[dict[str, Any]]:
+def fetch_month(repo: str, first: str, last: str, token: str | None, pause: float,
+                truncated: list[str] | None = None) -> list[dict[str, Any]]:
+    """Every closed issue of one month. GitHub search stops at 1,000 results, so a month that
+    fills all ten pages is named in ``truncated`` instead of being counted as whole."""
     items: list[dict[str, Any]] = []
     query = f"repo:{repo} is:issue is:closed created:{first}..{last}"
     for page in range(1, 11):
@@ -57,6 +60,9 @@ def fetch_month(repo: str, first: str, last: str, token: str | None, pause: floa
         items.extend(i for i in batch if isinstance(i, dict) and "pull_request" not in i)
         if len(batch) < 100:
             break
+    else:
+        if truncated is not None:
+            truncated.append(first[:7])
     return items
 
 
@@ -141,16 +147,19 @@ def main() -> int:
     token = os.environ.get("GITHUB_TOKEN")
 
     supply = {}
+    truncated: list[str] = []
     for first, last in months(args.supply):
-        supply[first[:7]] = len(sorted_items(fetch_month(args.repo, first, last, token, args.pause)))
+        supply[first[:7]] = len(sorted_items(fetch_month(args.repo, first, last, token, args.pause, truncated)))
     calib: list[dict[str, Any]] = []
     for first, last in months(args.calibrate):
-        calib.extend(sorted_items(fetch_month(args.repo, first, last, token, args.pause)))
+        calib.extend(sorted_items(fetch_month(args.repo, first, last, token, args.pause, truncated)))
     calib.sort(key=lambda i: (i["created_at"], i["number"]))
 
     need = practice.TRIAL["scored_wakes"] * practice.TRIAL["per_wake"]
     report = {"repo": args.repo, "need_issues": need,
               "supply": {"window": args.supply, "sorted_issues": sum(supply.values()), "by_month": supply},
+              # months where search hit its 1,000-result cap: their counts are a lower bound
+              "truncated_months": truncated,
               "calibration": {"window": args.calibrate, "sorted_issues": len(calib),
                               "current_learner": replay(calib),
                               "lead_word_learner": replay(calib, variant="lead-word")}}
