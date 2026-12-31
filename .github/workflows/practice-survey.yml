@@ -1,0 +1,50 @@
+name: practice-survey
+
+# Read-only survey before a practice trial (ADR-0043): count the supply of sorted issues in the
+# candidate pool, and replay a separate calibration window through the real Body with an oracle
+# brain to see whether the trial's pass mark can be reached at all. Writes nothing anywhere.
+on:
+  pull_request:
+    paths:
+      - scripts/practice_survey.py
+      - .github/workflows/practice-survey.yml
+      - src/bigbang/practice.py
+      - src/bigbang/body.py
+      - src/bigbang/agent_cell.py
+  workflow_dispatch:
+    inputs:
+      supply:
+        description: "candidate pool, YYYY-MM:YYYY-MM"
+        default: "2025-01:2026-08"
+      calibrate:
+        description: "calibration window outside the pool, YYYY-MM:YYYY-MM"
+        default: "2024-01:2024-12"
+
+permissions:
+  contents: read
+
+jobs:
+  survey:
+    # Code from a fork never runs with this repository's token.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Survey (GET only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUPPLY: ${{ github.event.inputs.supply || '2025-01:2026-08' }}
+          CALIBRATE: ${{ github.event.inputs.calibrate || '2024-01:2024-12' }}
+        run: set -o pipefail; python3 scripts/practice_survey.py --supply "$SUPPLY" --calibrate "$CALIBRATE" | tee "$RUNNER_TEMP/survey.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: practice-survey-${{ github.run_id }}
+          path: ${{ runner.temp }}/survey.json
+          if-no-files-found: ignore
+          retention-days: 30

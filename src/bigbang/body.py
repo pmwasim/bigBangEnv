@@ -242,6 +242,10 @@ class SynthesisCell(Cell):
         self.memory["products"] = prod_store.to_list()
 
 
+# How many recent issues the learned reflexes remember sorting (an observer's record, newest last).
+COMPILED_LOG = 256
+
+
 class FastSpineReflex(Cell):
     """Fast spinal reflex inside Perception: static + myelinated sig_id classification."""
 
@@ -299,6 +303,9 @@ class FastSpineReflex(Cell):
                     return False
                 rule["hits"] += 1
                 self.memory["compiled_hits"] += 1
+                log = self.memory.setdefault("compiled_log", [])
+                log.append(issue["id"])
+                del log[:-COMPILED_LOG]
                 return True
 
             if sig_id is not None:

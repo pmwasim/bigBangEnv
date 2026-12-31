@@ -32,9 +32,10 @@ from . import life
 from .brains import RuleBrain, Thought
 from .senses import API, MAX_BODY, MAX_TITLE, Fetch, _check_repo, _headers, _http_json, deposit
 
-# The pre-registered trial. Changing any value here after the first practice wake breaks
-# the trial; a new trial needs a new ADR and a fresh practice home.
-TRIAL: dict[str, Any] = {
+# The pre-registered trials. Changing any value of a trial after its first practice wake
+# breaks it; a new trial needs a new name, a new ADR and a fresh practice home.
+TRIALS: dict[str, dict[str, Any]] = {}
+TRIALS["practice-1"] = {
     "name": "practice-1",
     "repo": "pandas-dev/pandas",
     "created_from": "2026-09-01T00:00:00Z",
@@ -52,6 +53,18 @@ TRIAL: dict[str, Any] = {
     "max_accuracy_drop": 0.05,
     "majority_label": "bug",
 }
+# Trial 2 (ADR-0044, docs/experiments/practice-trial-2.md): the same pass mark, scored-wake count,
+# minimum and window as trial 1, counted from its own start, on an older pool that holds enough
+# sorted issues. Its pool ends before trial 1's began, so no issue trial 1 scored can return.
+TRIALS["practice-2"] = {
+    **TRIALS["practice-1"],
+    "name": "practice-2",
+    "created_from": "2025-01-01T00:00:00Z",
+    "created_to": "2026-08-31T23:59:59Z",
+    "deadline": "2027-01-21T00:00:00Z",
+}
+CURRENT = "practice-2"
+TRIAL: dict[str, Any] = TRIALS[CURRENT]
 
 LABELS = ("bug", "feature", "question", "docs", "spam", "needs-human")
 STATIC_TAGS = {"[bug]": "bug", "[feature]": "feature", "[docs]": "docs", "[question]": "question"}
@@ -82,7 +95,8 @@ def answer_for(labels: Iterable[str], label_map: dict[str, str]) -> str | None:
 def fetch_sorted_issues(repo: str, since: str, token: str | None = None, *, fetch: Fetch | None = None,
                         skip: Iterable[int] = (), want: int = 20,
                         label_map: dict[str, str] | None = None,
-                        progress: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                        progress: dict[str, str] | None = None,
+                        until: str | None = None) -> list[dict[str, Any]]:
     """Closed, maintainer-sorted issues of ``repo`` created at or after ``since``, oldest first.
 
     Read-only: one GET per search page. Returns at most ``want`` issues not in ``skip``,
@@ -95,7 +109,8 @@ def fetch_sorted_issues(repo: str, since: str, token: str | None = None, *, fetc
     label_map = label_map or TRIAL["label_map"]
     seen = set(skip)
     found: list[dict[str, Any]] = []
-    query = f"repo:{repo} is:issue is:closed created:>={since}"
+    window = f"created:{since}..{until}" if until else f"created:>={since}"
+    query = f"repo:{repo} is:issue is:closed {window}"
     for page in range(1, MAX_SEARCH_PAGES + 1):
         url = (f"{API}/search/issues?q={urllib.parse.quote(query)}&sort=created&order=asc"
                f"&per_page=100&page={page}")
@@ -167,6 +182,30 @@ def _write(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def _reflex_memory(home: Path) -> dict[str, Any]:
+    """The learned-reflex cell's memory, as the Body's saved state holds it (empty before birth)."""
+    snap = _read(life._paths(home)["state"] / "snapshot.json", {})
+    cell = ((snap.get("cells") or {}).get("perception.reflex") or {}) if isinstance(snap, dict) else {}
+    memory = cell.get("memory") if isinstance(cell, dict) else None
+    return memory if isinstance(memory, dict) else {}
+
+
+def _fired(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
+    """The issues that a learned reflex itself sorted between two saved states."""
+    n = int(after.get("compiled_hits", 0)) - int(before.get("compiled_hits", 0))
+    log = after.get("compiled_log") or []
+    if n <= 0 or not isinstance(log, list):
+        return set()
+    return {str(i) for i in log[-n:]}
+
+
+def _unattributed(before: dict[str, Any], after: dict[str, Any]) -> int:
+    """Learned sorts in a wake that the reflex's short record no longer holds (expected: 0)."""
+    n = int(after.get("compiled_hits", 0)) - int(before.get("compiled_hits", 0))
+    log = after.get("compiled_log") or []
+    return max(0, n - (len(log) if isinstance(log, list) else 0))
+
+
 def _ledger_labels(home: Path) -> dict[str, list[str]]:
     ledger = _read(life._paths(home)["state"] / "ledger.json", {"issues": {}})
     out: dict[str, list[str]] = {}
@@ -194,7 +233,7 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
     try:
         fresh = fetch_sorted_issues(TRIAL["repo"], since, token, fetch=fetch,
                                     skip=(int(k) for k in answers), want=TRIAL["per_wake"],
-                                    progress=progress)
+                                    progress=progress, until=TRIAL.get("created_to"))
         if progress.get("last_created", "") > since:
             card["cursor"] = progress["last_created"]
         fetch_error = None
@@ -208,7 +247,12 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
     _write(p["answers"], answers)
 
     watched = WatchedBrain(brain if brain is not None else RuleBrain())
+    reflex_before = _reflex_memory(home)
     record = life.wake(home, ticks=ticks, brain=watched, at=at, host=host)
+    # The issues a learned reflex sorted in this wake, by issue: only these can be "learned".
+    reflex_after = _reflex_memory(home)
+    fired = _fired(reflex_before, reflex_after)
+    unattributed = _unattributed(reflex_before, reflex_after)
 
     labels = _ledger_labels(home)
     scored = set(card.get("scored", []))
@@ -217,9 +261,12 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
     rule = rule or RuleBrain()
     row = {"wake": len(card["wakes"]) + 1, "at": record.get("at"), "fetched": len(fresh),
            "n": 0, "correct": 0, "brain": 0, "brain_correct": 0, "learned": 0, "learned_correct": 0,
-           "instinct": 0, "rule_correct": 0, "majority_correct": 0, "brain_calls": 0}
+           "instinct": 0, "other": 0, "rule_correct": 0, "majority_correct": 0, "brain_calls": 0}
     if fetch_error:
         row["fetch_error"] = fetch_error
+    if unattributed:
+        # More learned sorts than the record holds: shown on the row rather than counted silently.
+        row["learned_unattributed"] = unattributed
     for iid in sorted(answers, key=int):
         if iid in scored or not labels.get(iid):
             continue
@@ -230,8 +277,12 @@ def practice_wake(home: str | Path, *, brain: Any = None, token: str | None = No
             path = "brain"
         elif _static(a["title"], a["body"]) is not None:
             path = "instinct"
-        else:
+        elif iid in fired:
             path = "learned"
+        else:
+            # Sorted with no brain and no learned reflex: a quick keyword hint, or a hold when
+            # the Body was short of energy. Neither is learning.
+            path = "other"
         row["n"] += 1
         row["correct"] += int(right)
         row[path] += 1
